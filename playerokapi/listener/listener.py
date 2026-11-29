@@ -323,6 +323,9 @@ class EventListener:
             return False
     
     def _proccess_new_chat_message(self, chat, message):
+        if not message or not message.id:
+            return []
+
         events = []
         with self._state_lock:
             is_new_chat = chat.id not in [chat_.id for chat_ in self.chats]
@@ -336,8 +339,9 @@ class EventListener:
                         self.chats.append(chat)
                         break
 
-            if not self._is_msg_processed(message.id):
-                self.processed_msgs.append((message, chat.id))
+            if self._is_msg_processed(message.id):
+                return []
+            self.processed_msgs.append((message, chat.id))
 
         events.extend(self._parse_message_events(message, chat))
         return events
@@ -381,8 +385,21 @@ class EventListener:
                 if "chatUpdated" in payload_data:
                     _chat = chat(payload_data["chatUpdated"])
                     _message = chat_message(payload_data["chatUpdated"]["lastMessage"])
+                    with self._state_lock:
+                        known_chat = next(
+                            (chat_ for chat_ in self.chats if chat_.id == _chat.id),
+                            None,
+                        )
 
-                    if not self._is_chat_subscribed(_chat.id):
+                    if known_chat:
+                        # chatUpdated also fires when a deal status changes. Existing
+                        # chats are already subscribed, so previously their updated
+                        # last message (including {{ITEM_SENT}}) was silently ignored.
+                        known_chat.last_message = _message
+                        events = self._proccess_new_chat_message(known_chat, _message)
+                        for event in events:
+                            self.q.put(event)
+                    else:
                         self._subscribe_chat_message_created(_chat.id)
                         
                         events = [ChatInitializedEvent(_chat)]
