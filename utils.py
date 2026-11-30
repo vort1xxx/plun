@@ -15,7 +15,13 @@ from datetime import datetime, timedelta, timezone
 from collections import Counter
 
 from playerokapi.account import Account
-from playerokapi.exceptions import BotCheckDetectedException
+from playerokapi.exceptions import (
+    BotCheckDetectedException,
+    RequestFailedError,
+    RequestPlayerokError,
+    RequestSendingError,
+    UnauthorizedError,
+)
 
 from settings import Settings as sett, set_json
 from data import Data as data
@@ -206,10 +212,25 @@ def is_pl_account_working() -> tuple[bool, str]:
             proxy=config["playerok"]["api"]["proxy"] or None
         ).get()
         return True, ""
-    except BotCheckDetectedException:
-        return False, "Бот-проверка заметила подозрительную активность при подключении к аккаунту Playerok. Чтобы продолжить работу, вам нужно указать актуальные Cookie-данные вашего авторизованного Playerok аккаунта."
-    except:
-        return False, ""
+    except BotCheckDetectedException as e:
+        logger.warning("Playerok отклонил проверку DDoS-Guard: %s", e)
+        return False, "Playerok включил проверку DDoS-Guard. Cookie __ddg5_ могла устареть или быть получена с другого IP/User-Agent. Получите свежие Cookie при подключении с того же внешнего IP, с которого сервер обращается к Playerok."
+    except UnauthorizedError as e:
+        logger.warning("Playerok не авторизовал аккаунт: %s", e)
+        return False, "Playerok не принял cookie token: он недействителен или истёк. Скопируйте свежие Cookie-данные из авторизованного аккаунта."
+    except RequestPlayerokError as e:
+        logger.warning("Playerok вернул ошибку авторизации/API: %s", e.error_message)
+        reason = (e.error_message or "Playerok отклонил GraphQL-запрос").strip()
+        return False, f"Playerok отклонил запрос: {reason}"
+    except RequestFailedError as e:
+        logger.warning("Playerok вернул HTTP %s при проверке аккаунта", e.status_code)
+        return False, f"Playerok вернул HTTP {e.status_code} при проверке аккаунта. Подробности: logs/latest.log."
+    except RequestSendingError as e:
+        logger.warning("Не удалось отправить запрос при проверке Playerok аккаунта")
+        return False, "Сервер не смог подключиться к Playerok. Проверьте интернет на сервере и прокси Playerok. Подробности: logs/latest.log."
+    except Exception as e:
+        logger.exception("Неожиданная ошибка проверки Playerok аккаунта")
+        return False, f"Не удалось проверить подключение к Playerok ({type(e).__name__}). Подробности: logs/latest.log."
 
 
 def is_pl_account_banned() -> bool:
@@ -677,6 +698,8 @@ def configure_config():
                 f"\n{Fore.LIGHTYELLOW_EX}┌────┤ Введите {Fore.YELLOW}Cookie-Данные {Fore.LIGHTYELLOW_EX}├──────────────────────┐{Fore.WHITE}"
                 f"\n\n  Авторизуйтесь в свой аккаунт на Playerok, а после скопируйте куки с помощью расширения Cookie-Editor"
                 f"\n  (ЛКМ на расширение → Export → Header String)"
+                f"\n  Cookie __ddg5_ привязана к IP и User-Agent: если копируете её с компьютера на VPS с другим IP,"
+                f"\n  используйте прокси с тем же внешним IP или получите Cookie с IP-адреса VPS."
                 f"\n\n  {Fore.LIGHTWHITE_EX}· Пример: {Fore.WHITE}__ddg3=4L7yBmrBwMwKm15X;token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
             )
             str_cookies = input(f"  {Fore.WHITE}→ {Fore.LIGHTWHITE_EX}").strip()
@@ -887,38 +910,6 @@ def configure_config():
         sett.set("config", config)
         
         return configure_config()
-
-    if config["telegram"]["api"]["proxy"] and not is_proxy_working(
-        config["telegram"]["api"]["proxy"], 
-        "https://api.telegram.org/"
-    ):
-        print(
-            f"{Fore.LIGHTRED_EX}\nПохоже, что прокси для Telegram бота не работает. "
-            f"Пожалуйста, проверьте его и введите снова."
-        )
-        
-        config["telegram"]["api"]["token"] = ""
-        config["telegram"]["api"]["proxy"] = ""
-        sett.set("config", config)
-        
-        return configure_config()
-    elif config["telegram"]["api"]["proxy"]:
-        logger.info(f"{Fore.LIGHTYELLOW_EX}Telegram прокси успешно работает.")
-
-    if not is_tg_bot_exists():
-        print(
-            f"{Fore.LIGHTRED_EX}\nНе удалось подключиться к вашему Telegram боту. "
-            f"Если вы находитесь на территории России, вам нужно подключить прокси к Telegram боту или использовать VPN, в виду блокировок со стороны РКН."
-        )
-        config["telegram"]["api"]["token"] = ""
-        config["telegram"]["api"]["proxy"] = ""
-        config["telegram"]["api"]["custom_api_url"] = ""
-        sett.set("config", config)
-
-        return configure_config()
-    else:
-        logger.info(f"{Fore.LIGHTYELLOW_EX}Telegram бот успешно работает.")
-
 
 def get_stats():
     cached_orders = data.get("cached_orders")

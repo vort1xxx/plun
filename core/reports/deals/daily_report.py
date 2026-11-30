@@ -79,24 +79,30 @@ def all_pages(fetch, field, **kwargs):
 def build_report(day, deals, transactions, balance, captured_at=None):
     count = 0
     sales = confirmed = expenses = Decimal("0")
-    missing_sales = missing_expenses = 0
+    missing_sales = missing_expenses = missing_sale_dates = 0
     for deal in deals:
         status = enum_name(getattr(deal, "status", None))
         if status == "ROLLED_BACK":
             continue
         created = local_day(getattr(deal, "created_at", None))
+        if created is None:
+            created = local_day(getattr(getattr(deal, "transaction", None), "created_at", None))
         completed = local_day(getattr(deal, "completed_at", None))
         is_confirmed = status in {"CONFIRMED", "CONFIRMED_AUTOMATICALLY"}
         try:
             price = amount(getattr(getattr(deal, "item", None), "price", None))
         except ValueError:
             price = None
+
         if created == day:
             count += 1
             if price is None:
                 missing_sales += 1
             else:
                 sales += price
+        elif created is None:
+            missing_sale_dates += 1
+
         if is_confirmed and completed == day and price is not None:
             confirmed += price
     for transaction in transactions:
@@ -117,6 +123,8 @@ def build_report(day, deals, transactions, balance, captured_at=None):
     warnings = []
     if missing_sales or missing_expenses:
         warnings.append(f"Не переданы суммы: сделок — {missing_sales}, продвижений — {missing_expenses}. Суммы неполные.")
+    if missing_sale_dates:
+        warnings.append(f"У {missing_sale_dates} сделок не передана дата покупки; они не включены в отчёт.")
     return dict(day=day.isoformat(), count=count, sales=str(sales), confirmed=str(confirmed),
                 frozen=str(frozen), pending=str(pending), expenses=str(expenses), profit=str(sales - expenses),
                 captured_at=(captured_at or datetime.now(REPORT_TZ)).isoformat(), warnings=warnings)
