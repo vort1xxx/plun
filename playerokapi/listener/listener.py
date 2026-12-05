@@ -52,6 +52,7 @@ class EventListener:
         self.q = None
 
         self.processed_msgs = deque(maxlen=300)
+        self.started_at = datetime.now(timezone.utc)
 
         self._possible_new_chat = ThreadingEvent()
         self._last_chats_check = 0
@@ -91,8 +92,10 @@ class EventListener:
 
     def _get_message_deal(self, message: ChatMessage, original_message: ChatMessage) -> ItemDeal | None:
         # Message history and WebSocket payloads may contain different deal fields.
-        deal = getattr(message, "deal", None) or getattr(original_message, "deal", None)
-        if deal is None:
+        deal = getattr(message, "deal", None)
+        if not getattr(deal, "id", None):
+            deal = getattr(original_message, "deal", None)
+        if not getattr(deal, "id", None):
             logger.warning("Системное сообщение %s не содержит сделки; событие пропущено",
                            original_message.id)
             return None
@@ -162,18 +165,21 @@ class EventListener:
                 ]
         
         elif message.text == "{{ITEM_SENT}}":
-            actual_msg = self._get_actual_message(message.id, chat.id) or message
+            actual_msg = message
+            if not getattr(message.deal, "id", None):
+                actual_msg = self._get_actual_message(message.id, chat.id) or message
             actual_deal = self._get_message_deal(actual_msg, message)
             if actual_deal is None:
                 return []
-            
-            if actual_msg and actual_deal:
-                #status_date = self._parse_iso(actual_msg.created_at)
-                #self._set_active_deal(chat, actual_deal, status_date)
-                return [
-                    ItemSentEvent(actual_deal, chat),
-                    DealStatusChangedEvent(actual_deal, chat)
-                ]
+            if not getattr(actual_deal.item, "id", None) or (
+                not actual_deal.direction and not getattr(actual_deal.user, "id", None)
+            ):
+                logger.warning("deal_sent: неполные данные сделки %s в сообщении %s", actual_deal.id, message.id)
+                return []
+            return [
+                ItemSentEvent(actual_deal, chat),
+                DealStatusChangedEvent(actual_deal, chat)
+            ]
         
         elif message.text.startswith("{{DEAL_CONFIRMED") and message.text.endswith("}}"): # DEAL_CONFIRMED, DEAL_CONFIRMED_AUTOMATICALLY
             actual_msg = self._get_actual_message(message.id, chat.id) or message
@@ -298,35 +304,32 @@ class EventListener:
     def _subscribe_chat_message_created(self, chat_id):
         _uuid = str(uuid.uuid4())
         with self._state_lock:
+            if chat_id in self.chat_subscriptions.values():
+                return
             self.chat_subscriptions[_uuid] = chat_id
-        with self._send_lock:
-            self.ws.send(json.dumps({
-                "id": _uuid,
-                "type": "subscribe",
-                "payload": {
-                    "extensions": {},
-                    "operationName": "chatMessageCreated",
-                    "query": QUERIES.get("chatMessageCreated"),
-                    "variables": {
-                        "filter": {
-                            "chatId": chat_id
+        try:
+            with self._send_lock:
+                self.ws.send(json.dumps({
+                    "id": _uuid,
+                    "type": "subscribe",
+                    "payload": {
+                        "extensions": {},
+                        "operationName": "chatMessageCreated",
+                        "query": QUERIES.get("chatMessageCreated"),
+                        "variables": {
+                            "filter": {"chatId": chat_id}
                         }
                     }
-                }
-            }))
-
-    def _is_chat_subscribed(self, chat_id):
-        with self._state_lock:
-            for _, sub_chat_id in self.chat_subscriptions.items():
-                if chat_id == sub_chat_id:
-                    return True
-            return False
+                }))
+        except Exception:
+            with self._state_lock:
+                self.chat_subscriptions.pop(_uuid, None)
+            raise
     
     def _proccess_new_chat_message(self, chat, message):
         if not message or not message.id:
             return []
 
-        events = []
         with self._state_lock:
             is_new_chat = chat.id not in [chat_.id for chat_ in self.chats]
 
@@ -341,9 +344,15 @@ class EventListener:
 
             if self._is_msg_processed(message.id):
                 return []
-            self.processed_msgs.append((message, chat.id))
 
-        events.extend(self._parse_message_events(message, chat))
+        events = self._parse_message_events(message, chat)
+        if not events:
+            return []
+        # A partial notification and a complete copy can arrive on different workers.
+        with self._state_lock:
+            if self._is_msg_processed(message.id):
+                return []
+            self.processed_msgs.append((message, chat.id))
         return events
 
     def _process_chats_last_messages(self, chats):
@@ -367,6 +376,8 @@ class EventListener:
             logger.debug(f"WS -> {msg_data}")
             
             if msg_data["type"] == "connection_ack":
+                with self._state_lock:
+                    self.chat_subscriptions.clear()
                 self._subscribe_chat_updated()
                 self._subscribe_user_updated()
 
@@ -384,29 +395,27 @@ class EventListener:
 
                 if "chatUpdated" in payload_data:
                     _chat = chat(payload_data["chatUpdated"])
-                    _message = chat_message(payload_data["chatUpdated"]["lastMessage"])
+                    if _chat is None:
+                        return
+                    _message = _chat.last_message
                     with self._state_lock:
                         known_chat = next(
                             (chat_ for chat_ in self.chats if chat_.id == _chat.id),
                             None,
                         )
-
-                    if known_chat:
-                        # chatUpdated also fires when a deal status changes. Existing
-                        # chats are already subscribed, so previously their updated
-                        # last message (including {{ITEM_SENT}}) was silently ignored.
-                        known_chat.last_message = _message
-                        events = self._proccess_new_chat_message(known_chat, _message)
-                        for event in events:
-                            self.q.put(event)
-                    else:
-                        self._subscribe_chat_message_created(_chat.id)
-                        
-                        events = [ChatInitializedEvent(_chat)]
-                        events.extend(self._proccess_new_chat_message(_chat, _message))
-                        for event in events:
-                            # yield event
-                            self.q.put(event)
+                        current_chat = known_chat or _chat
+                        current_chat.last_message = _message
+                        if not known_chat:
+                            self.chats.append(current_chat)
+                    if not known_chat:
+                        self.q.put(ChatInitializedEvent(current_chat))
+                    try:
+                        self._subscribe_chat_message_created(current_chat.id)
+                    except Exception as exc:
+                        logger.warning("Не удалось подписаться на сообщения чата %s (%s)",
+                                       current_chat.id, type(exc).__name__)
+                    for event in self._proccess_new_chat_message(current_chat, _message):
+                        self.q.put(event)
 
                 if "chatMessageCreated" in payload_data:
                     chat_id = self.chat_subscriptions.get(msg_data["id"])
@@ -560,6 +569,31 @@ class EventListener:
         if sleep_time > 0: 
             time.sleep(sleep_time)
 
+    def _recover_chat_deal_events(self, chat, now):
+        # A buyer's next message may already have replaced ITEM_SENT as lastMessage.
+        last = chat.last_message
+        messages = {last.id: last}
+        try:
+            history = self.account.get_chat_messages(chat.id, count=12)
+            for msg in history.messages:
+                if msg.id != last.id or not getattr(last.deal, "id", None):
+                    messages[msg.id] = msg
+        except Exception as exc:
+            logger.debug("Не удалось получить историю чата %s (%s)", chat.id, type(exc).__name__)
+
+        recent = []
+        for msg in messages.values():
+            if msg.text not in ("{{ITEM_PAID}}", "{{ITEM_SENT}}") or not msg.created_at:
+                continue
+            created = self._parse_iso(msg.created_at).astimezone(timezone.utc)
+            if (now - created).total_seconds() > 90:
+                continue
+            if msg.text == "{{ITEM_SENT}}" and created < self.started_at:
+                continue
+            recent.append((created, msg))
+        for _, msg in sorted(recent, key=lambda entry: entry[0]):
+            yield from self._proccess_new_chat_message(chat, msg)
+
     def listen_new_deals(self):
         while True:
             try:
@@ -581,19 +615,8 @@ class EventListener:
                             last_msg = chat.last_message
                             if not last_msg:
                                 continue
-                            is_msg_processed = self._is_msg_processed(last_msg.id)
-                            with self._state_lock:
-                                is_chat_processed = any(_chat.id == chat.id for _chat in self.chats)
-
-                            if (
-                                not is_chat_processed
-                                or not is_msg_processed or (
-                                    is_msg_processed
-                                    and (now - self._parse_iso(last_msg.created_at).astimezone(timezone.utc)).total_seconds() <= 90
-                                )
-                            ):
-                                if chat.id not in [c.id for c in possible_chats]:
-                                    possible_chats.append(chat)
+                            if (now - self._parse_iso(last_msg.created_at).astimezone(timezone.utc)).total_seconds() <= 90:
+                                possible_chats.append(chat)
 
                         if possible_chats:
                             break # если найдены чаты с возможными новыми сделками - останавливаем цикл
@@ -604,37 +627,9 @@ class EventListener:
                         pass
 
                 for chat in possible_chats:
-                    last_msg = chat.last_message
-                    
-                    # Новый чат — смотрим last_message сначала (быстрый путь)
-                    if (
-                        last_msg and last_msg.text == "{{ITEM_PAID}}"
-                        and (now - self._parse_iso(last_msg.created_at).astimezone(timezone.utc)).total_seconds() <= 90
-                    ):
-                        events = self._proccess_new_chat_message(chat, last_msg)
-                        for event in events:
-                            yield event
-                        continue
-
-                    # медленный путь: last_message перебит новым сообщением от покупателя.
-                    # запрашиваем историю и ищем {{ITEM_PAID}} среди первых сообщений.
                     try:
                         time.sleep(1)
-                        messages = self.account.get_chat_messages(chat.id, count=12).messages
-                        new_paid_msg = next(
-                            (
-                            msg for msg in messages
-                            if msg.text == "{{ITEM_PAID}}"
-                            and (now - self._parse_iso(msg.created_at).astimezone(timezone.utc)).total_seconds() <= 90 
-                            # ^ проверка на то, что эта сделка была совершена недавно
-                            ),
-                            None
-                        )
-                        
-                        if new_paid_msg:
-                            events = self._proccess_new_chat_message(chat, new_paid_msg)
-                            for event in events:
-                                yield event
+                        yield from self._recover_chat_deal_events(chat, now)
                     except:
                         logger.debug(f"Ошибка получения истории сообщений нового чата {chat.id}: {traceback.format_exc()}")
             except websocket._exceptions.WebSocketException:

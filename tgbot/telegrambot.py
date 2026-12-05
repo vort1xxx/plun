@@ -16,6 +16,7 @@ from utils import normalize_custom_api_url
 
 from . import router as main_router
 from . import templates as templ
+from .menu_navigation import MenuNavigation
 
 
 logger = logging.getLogger("universal.telegram")
@@ -61,6 +62,10 @@ class TelegramBot:
             self.bot.session.api = TelegramAPIServer.from_base(self.custom_api_url)
 
         self.dp = Dispatcher()
+        navigation = MenuNavigation()
+        self.dp.message.outer_middleware(navigation)
+        self.dp.callback_query.outer_middleware(navigation)
+        self.bot.session.middleware(navigation)
         from core.reports import get_routers
         self.dp.include_routers(*get_routers())
         from core.autobump_groups import get_router as get_bumpgroups_router

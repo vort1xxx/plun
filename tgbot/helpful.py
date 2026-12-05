@@ -136,13 +136,7 @@ async def get_accent_message_id(state: FSMContext, message: Message, bot) -> int
 
 
 def need_new_message(message: Message, bot, send: bool) -> bool:
-    if send:
-        return True
-    
-    if message.text and message.from_user.id != bot.id:
-        return message.text.startswith('/')
-
-    return False
+    return bool(send)
 
 
 async def try_edit_message(bot, chat_id, message_id, text, photo, reply_markup, callback, **kwargs):
@@ -243,7 +237,8 @@ async def throw_float_message(
             **kwargs
         )
 
-        if message.from_user.id != bot.id: 
+        if (message.from_user and message.from_user.id != bot.id
+                and message.message_id != getattr(mess, "message_id", accent_id)):
             try: 
                 await bot.delete_message(message.chat.id, message.message_id)
             except TelegramBadRequest: 

@@ -111,8 +111,6 @@ async def open_module(callback: types.CallbackQuery, state):
         for target_router in module.telegram_bot_routers:
             result = await target_router.propagate_event(update_type='message', event=event, state=state, bot=callback.bot)
             if result is not UNHANDLED:
-                await callback.message.answer('↩️ Вернуться к списку модулей', reply_markup=InlineKeyboardMarkup(
-                    inline_keyboard=[[button('🧩 Все модули', 'mm:list:0')]]))
                 return
         await show_fallback(callback.message, module, 'Команда настроек не обработана модулем.')
     except Exception:

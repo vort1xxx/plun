@@ -2,6 +2,7 @@
 import ast
 import __future__
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 from html import escape
 import math
 from pathlib import Path
@@ -11,7 +12,7 @@ import unittest
 from unittest.mock import AsyncMock, Mock
 from urllib.parse import quote
 
-from playerokapi.enums import ItemDealStatuses
+from playerokapi.enums import ItemDealDirections, ItemDealStatuses
 from playerokapi.listener.events import (
     ItemSentEvent, DealStatusChangedEvent, NewMessageEvent, NewDealEvent, ItemPaidEvent,
     DealConfirmedEvent, DealRolledBackEvent, DealHasProblemEvent, DealProblemResolvedEvent,
@@ -146,6 +147,7 @@ class TransferMessageTests(unittest.TestCase):
         self.messages = {'deal_sent': dict(enabled=True, text=['Передача {item.name}: {deal.id}'], excluded=[])}
         self.ns = dict(DATA=[], sett=NS(get=lambda *args: self.messages), msg_account=lambda _: None,
                        MsgItem=NS, MsgDeal=NS, ItemDealStatuses=ItemDealStatuses,
+                       ItemDealDirections=ItemDealDirections, logger=Mock(),
                        msg_user=lambda user: user, msg_user_from_chat=lambda chat: NS(username='Buyer'),
                        msg_chat=lambda chat: chat)
         extract('utils.py', {'normalize_binding', 'binding_items', 'binding_phrases',
@@ -209,6 +211,16 @@ class TransferMessageTests(unittest.TestCase):
         self.handle()
         self.bot.account.send_message.assert_not_called()
 
+    def test_outgoing_transfer_with_missing_buyer(self):
+        self.deal.user = None
+        self.handle()
+        self.bot.account.send_message.assert_called_once()
+
+    def test_recovered_transfer_for_closed_deal_skips_reminder(self):
+        self.deal.status = ItemDealStatuses.CONFIRMED
+        self.handle()
+        self.bot.account.send_message.assert_not_called()
+
 
 class TransferEventTests(unittest.TestCase):
     def setUp(self):
@@ -217,16 +229,20 @@ class TransferEventTests(unittest.TestCase):
                        NewDealEvent=NewDealEvent, ItemPaidEvent=ItemPaidEvent,
                        DealConfirmedEvent=DealConfirmedEvent, DealRolledBackEvent=DealRolledBackEvent,
                        DealHasProblemEvent=DealHasProblemEvent, DealProblemResolvedEvent=DealProblemResolvedEvent,
-                       logger=Mock())
-        extract('playerokapi/listener/listener.py', {'_parse_message_events', '_get_message_deal'},
+                       logger=Mock(), datetime=datetime, timezone=timezone)
+        methods = {'_parse_message_events', '_get_message_deal', '_proccess_new_chat_message',
+                   '_is_msg_processed', '_recover_chat_deal_events', '_parse_iso'}
+        extract('playerokapi/listener/listener.py', methods,
                 self.ns, class_name='EventListener')
-        self.deal = NS(id='deal-1')
+        self.deal = NS(id='deal-1', item=NS(id='item'), direction=ItemDealDirections.OUT, user=None)
         self.chat = NS(id='chat-1')
         self.message = NS(id='message-1', text='{{ITEM_SENT}}', deal=self.deal)
         self.listener = NS(_get_actual_message=Mock(return_value=NS(id='message-1', deal=None)),
                            _get_actual_deal=Mock(return_value=self.deal), _state_lock=RLock(),
-                           review_check_deals=[], processed_deals=[])
-        self.listener._get_message_deal = lambda *args: self.ns['_get_message_deal'](self.listener, *args)
+                           review_check_deals=[], processed_deals=[], processed_msgs=[], chats=[],
+                           account=Mock(), started_at=datetime(2026, 12, 3, tzinfo=timezone.utc))
+        for name in methods:
+            setattr(self.listener, name, self.ns[name].__get__(self.listener))
 
     def test_refresh_without_deal_keeps_original_transfer_event(self):
         events = self.ns['_parse_message_events'](self.listener, self.message, self.chat)
@@ -266,6 +282,25 @@ class TransferEventTests(unittest.TestCase):
         self.message.text = '{{ITEM_PAID}}'
         self.ns['_parse_message_events'](self.listener, self.message, self.chat)
         self.assertEqual(self.ns['_parse_message_events'](self.listener, self.message, self.chat), [])
+
+    def test_incomplete_ws_event_is_recovered_from_history_only_once(self):
+        self.listener._get_actual_deal.return_value = None
+        partial = NS(id=self.message.id, text=self.message.text, deal=item_deal({'id': self.deal.id}))
+        self.assertEqual(self.listener._proccess_new_chat_message(self.chat, partial), [])
+        now = self.listener.started_at + timedelta(minutes=1)
+        self.message.created_at = now.isoformat()
+        self.chat.last_message = NS(id='newer', text='Спасибо', created_at=now.isoformat(), deal=None)
+        self.listener.account.get_chat_messages.return_value.messages = [self.chat.last_message, self.message]
+        events = list(self.listener._recover_chat_deal_events(self.chat, now))
+        self.assertEqual([type(event) for event in events], [ItemSentEvent, DealStatusChangedEvent])
+        self.assertEqual(self.listener._proccess_new_chat_message(self.chat, self.message), [])
+        self.assertEqual(list(self.listener._recover_chat_deal_events(self.chat, now)), [])
+
+    def test_polling_skips_transfers_from_before_start(self):
+        self.message.created_at = (self.listener.started_at - timedelta(seconds=1)).isoformat()
+        self.chat.last_message = self.message
+        self.listener.account.get_chat_messages.return_value.messages = [self.message]
+        self.assertEqual(list(self.listener._recover_chat_deal_events(self.chat, self.listener.started_at)), [])
 
 
 if __name__ == "__main__":

@@ -211,6 +211,7 @@ class PlayerokBot:
         if not any((text, images)): 
             return
         
+        error = "Не было попыток отправки"
         for _ in range(max_attempts):
             try:
                 read_chat_enabled = self.config["playerok"]["read_chat"]
@@ -226,20 +227,12 @@ class PlayerokBot:
                 
                 return mess
             except Exception as e:
-                err = e
-        else:
-            err = "Не удалось отправить сообщение"
-        
-        msg = ""
-        if text: 
-            msg += text.replace('\n', ' ').strip()
-        if images:
-            msg += f", Изображения ({len(images)})"
-        
-        logger.error(
-            f"{Fore.LIGHTRED_EX}Ошибка при отправке сообщения «{msg}» "
-            f"{Fore.LIGHTRED_EX}в чат {chat_id}{Fore.LIGHTRED_EX}: {Fore.WHITE}{err}"
-        )
+                error = type(e).__name__
+                code = getattr(e, "error_code", None) or getattr(e, "status_code", None)
+                if code:
+                    error += f" ({code})"
+        logger.error("Ошибка при отправке сообщения в чат %s после %s попыток: %s",
+                     chat_id, max_attempts, error)
 
     def _serealize_item(self, item: ItemProfile) -> dict:
         return {
@@ -1355,16 +1348,28 @@ class PlayerokBot:
             self.restore_item(item)
 
     async def _on_item_sent(self, event: ItemSentEvent):
-        if event.deal.user.id == self.account.id:
+        deal = event.deal
+        buyer_id = getattr(deal.user, "id", None)
+        if deal.direction == ItemDealDirections.IN or buyer_id == self.account.id:
             return
-        
-        self.send_message(event.chat.id, self.msg(
-            "deal_sent", 
+        if not buyer_id and deal.direction != ItemDealDirections.OUT:
+            logger.warning("deal_sent: неизвестно направление сделки %s", deal.id)
+            return
+        if deal.status in (ItemDealStatuses.CONFIRMED, ItemDealStatuses.CONFIRMED_AUTOMATICALLY, ItemDealStatuses.ROLLED_BACK):
+            logger.info("deal_sent: сделка %s уже закрыта", deal.id)
+            return
+        text = self.msg(
+            "deal_sent",
             user=msg_user_from_chat(event.chat),
             chat=msg_chat(event.chat),
-            deal=msg_deal(event.deal),
-            item=msg_item(event.deal.item)
-        ))
+            deal=msg_deal(deal),
+            item=msg_item(deal.item)
+        )
+        if not text:
+            logger.info("deal_sent: отправка пропущена для сделки %s по настройкам шаблона", deal.id)
+            return
+        if self.send_message(event.chat.id, text):
+            logger.info("deal_sent: сообщение отправлено по сделке %s", deal.id)
 
     async def _on_deal_status_changed(self, event: DealStatusChangedEvent):
         if event.deal.user.id == self.account.id:
