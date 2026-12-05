@@ -208,6 +208,29 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
         fake_bot.delete_message.assert_not_awaited()
         namespace["send_new_message"].assert_not_awaited()
 
+    async def test_bumpgroup_prompts_and_errors_reuse_active_menu(self):
+        await self.screen()
+        original_id = self.state.data["accent_message_id"]
+        for folder in ("core", "modules"):
+            path = Path(__file__).parents[2] / folder / "autobump_groups/menu.py"
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            functions = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                         and node.name in {"b", "kb", "show_prompt"}]
+            namespace = {"InlineKeyboardButton": InlineKeyboardButton, "InlineKeyboardMarkup": InlineKeyboardMarkup}
+            exec(compile(ast.Module(body=functions, type_ignores=[]), str(path), "exec"), namespace)
+            async def answer(text, **kwargs):
+                return await self.call(SendMessage(chat_id=1, text=text, **kwargs))
+            async def handler(event, data):
+                self.state.data.clear()
+                await namespace["show_prompt"](SimpleNamespace(answer=answer), "Введите время", "group:example")
+                await namespace["show_prompt"](SimpleNamespace(answer=answer), "Неверное время", "group:example")
+            await self.nav.handle_update(handler, message(), {"state": self.state})
+        self.assertEqual(sum(isinstance(req, SendMessage) for req in self.requests), 1)
+        self.assertEqual(self.state.data["accent_message_id"], original_id)
+        for request in self.requests[1:]:
+            self.assertEqual(request.message_id, original_id)
+            self.assertEqual(request.reply_markup.inline_keyboard[0][0].callback_data, "bg:group:example")
+
 
 if __name__ == "__main__":
     unittest.main()

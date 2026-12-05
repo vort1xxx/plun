@@ -447,6 +447,27 @@ class ScheduleTests(unittest.TestCase):
                 asyncio.run(menu.items(callback))
                 self.assertIn(f'позиция: {expected}\n', callback.message.answer.call_args.args[0])
 
+            # Input screens and cancellation must stay in the same menu lifecycle.
+            state.clear.reset_mock()
+            state.set_state = AsyncMock()
+            state.update_data = AsyncMock()
+            callback.data = 'bg:create'
+            asyncio.run(menu.create(callback, state))
+            rows = callback.message.answer.call_args.kwargs['reply_markup'].inline_keyboard
+            self.assertEqual(rows[0][0].callback_data, 'bg:groups:0')
+            callback.data = 'bg:groups:0'
+            asyncio.run(menu.groups(callback, state))
+            self.assertEqual(state.clear.await_count, 2)
+
+            callback.data = f'bg:raise:{self.group["id"]}'
+            callback.message.answer.reset_mock()
+            totals = dict(raised=1, skipped=0, errors=0, uncertain=0)
+            with patch.object(menu, 'raise_group', return_value=totals):
+                asyncio.run(menu.manual_raise(callback, state))
+            self.assertEqual(callback.message.answer.await_count, 2)
+            self.assertIn('Поднято: 1', callback.message.answer.call_args.args[0])
+            self.assertTrue(all('reply_markup' in call.kwargs for call in callback.message.answer.call_args_list))
+
 
     def test_manual_raise_ignores_pause_window_position_and_deadline(self):
         self.group['enabled'] = False

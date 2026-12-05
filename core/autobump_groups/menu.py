@@ -64,6 +64,10 @@ def kb(rows):
     return InlineKeyboardMarkup(inline_keyboard=[buttons[i:i + 2] for i in range(0, len(buttons), 2)])
 
 
+async def show_prompt(message, text, back="menu"):
+    return await message.answer(text, reply_markup=kb([b("⬅️ Назад", back)]))
+
+
 def item_token(item):
     return sha256(item["id"].encode()).hexdigest()[:12]
 
@@ -127,25 +131,24 @@ async def manual_raise(callback: types.CallbackQuery, state: FSMContext):
         return
     gid = callback.data.rsplit(':', 1)[1]
     if gid in _manual_running:
-        return await callback.message.answer("Поднятие этой группы уже выполняется.")
+        return await show_prompt(callback.message, "Поднятие этой группы уже выполняется.", "group:" + gid)
     bot = get_playerok_bot()
     if bot is None or getattr(bot, 'account', None) is None:
-        return await callback.message.answer("Playerok-бот ещё не запущен.")
+        return await show_prompt(callback.message, "Playerok-бот ещё не запущен.", "group:" + gid)
     _manual_running.add(gid)
     try:
         await state.clear()
-        progress = await callback.message.answer("⬆️ Поднимаю товары группы…")
+        await show_prompt(callback.message, "⬆️ Поднимаю товары группы…", "group:" + gid)
         try:
             totals = await asyncio.to_thread(raise_group, bot.account, gid)
         except Exception as exc:
-            return await progress.edit_text("Не удалось запустить поднятие: " + (str(exc) if isinstance(exc, ValueError) else type(exc).__name__))
-        await progress.edit_text(
+            return await show_group(callback.message, gid, "Не удалось запустить поднятие: " + (str(exc) if isinstance(exc, ValueError) else type(exc).__name__))
+        await show_group(callback.message, gid,
             f"✅ Поднято: {totals['raised']}\n"
             f"Пропущено: {totals['skipped']}\n"
             f"Ошибок: {totals['errors']}\n"
             f"Требуют проверки списания: {totals['uncertain']}"
         )
-        await show_group(callback.message, gid)
     finally:
         _manual_running.discard(gid)
 
@@ -178,9 +181,10 @@ async def toggle(callback: types.CallbackQuery):
 
 
 @router.callback_query(F.data.startswith("bg:groups:"))
-async def groups(callback: types.CallbackQuery):
+async def groups(callback: types.CallbackQuery, state: FSMContext):
     if not await auth_callback(callback):
         return
+    await state.clear()
     try:
         page = max(0, int(callback.data.rsplit(":", 1)[1]))
     except ValueError:
@@ -209,7 +213,7 @@ async def create(callback: types.CallbackQuery, state: FSMContext):
         return
     await state.clear()
     await state.set_state(Setup.name)
-    await callback.message.answer("Введите название новой группы (до 80 символов).")
+    await show_prompt(callback.message, "Введите название новой группы (до 80 символов).", "groups:0")
 
 
 @router.message(Setup.name, F.text)
@@ -218,12 +222,12 @@ async def create_name(message: types.Message, state: FSMContext):
         return
     name = message.text.strip()
     if not 1 <= len(name) <= 80:
-        return await message.answer("Название должно содержать 1–80 символов.")
+        return await show_prompt(message, "Название должно содержать 1–80 символов.", "groups:0")
     gid = uuid4().hex[:12]
     with LOCK:
         config = get_config()
         if len(config["groups"]) >= 100:
-            return await message.answer("Достигнут лимит 100 групп.")
+            return await show_prompt(message, "Достигнут лимит 100 групп.", "groups:0")
         config["groups"].append(dict(id=gid, name=name, enabled=False, window_start="18:00", window_end="20:00", check_interval_seconds=30, position=5, items=[]))
         save_config(config)
     await state.clear()
@@ -258,7 +262,7 @@ async def edit_prompt(callback: types.CallbackQuery, state: FSMContext):
     await state.clear()
     await state.update_data(gid=gid, field=field)
     await state.set_state(Setup.edit)
-    await callback.message.answer(prompts[field])
+    await show_prompt(callback.message, prompts[field], "group:" + gid)
 
 
 @router.message(Setup.edit, F.text)
@@ -292,7 +296,7 @@ async def edit_value(message: types.Message, state: FSMContext):
                 raise ValueError("Эта настройка больше не используется. Откройте меню группы заново.")
             save_config(config)
     except (ValueError, KeyError) as exc:
-        return await message.answer(str(exc) if str(exc) and "invalid literal" not in str(exc) else "Введите целое число.")
+        return await show_prompt(message, str(exc) if str(exc) and "invalid literal" not in str(exc) else "Введите целое число.", "group:" + data["gid"] if data.get("gid") else "menu")
     await state.clear()
     await show_group(message, data["gid"], "Настройка сохранена.")
 
@@ -324,7 +328,7 @@ async def links_prompt(callback: types.CallbackQuery, state: FSMContext):
     await state.clear()
     await state.update_data(gid=gid)
     await state.set_state(Setup.links)
-    await callback.message.answer("Пришлите ссылки на ваши товары Playerok: одну ссылку на строку, до 20 за сообщение. Товар из другой группы будет перенесён сюда.")
+    await show_prompt(callback.message, "Пришлите ссылки на ваши товары Playerok: одну ссылку на строку, до 20 за сообщение. Товар из другой группы будет перенесён сюда.", "group:" + gid)
 
 
 @router.message(Setup.links, F.text)
@@ -332,9 +336,10 @@ async def links_entered(message: types.Message, state: FSMContext):
     if not await auth_message(message, state):
         return
     links = list(dict.fromkeys(message.text.split()))
-    if not 1 <= len(links) <= 20:
-        return await message.answer("Пришлите от 1 до 20 ссылок.")
     gid = (await state.get_data()).get("gid")
+    back = "group:" + gid if gid else "menu"
+    if not 1 <= len(links) <= 20:
+        return await show_prompt(message, "Пришлите от 1 до 20 ссылок.", back)
     found = []
     failures = 0
     for link in links:
@@ -344,7 +349,7 @@ async def links_entered(message: types.Message, state: FSMContext):
         elif not any(row["id"] == str(item.id) for row in found):
             found.append({"id": str(item.id), "name": str(item.name or item.id)})
     if not found:
-        return await message.answer("Товары не найдены. Проверьте ссылки, владельца и запуск Playerok-бота.")
+        return await show_prompt(message, "Товары не найдены. Проверьте ссылки, владельца и запуск Playerok-бота.", back)
     with LOCK:
         config = get_config()
         group = find_group(config, gid)
@@ -358,7 +363,7 @@ async def links_entered(message: types.Message, state: FSMContext):
         try:
             save_config(config)
         except ValueError as exc:
-            return await message.answer(str(exc))
+            return await show_prompt(message, str(exc), back)
     await state.clear()
     await show_group(message, gid, f"Привязано товаров: {len(found)}. Не найдено ссылок: {failures}.")
 
@@ -487,7 +492,7 @@ async def import_prompt(callback: types.CallbackQuery, state: FSMContext):
         return
     await state.clear()
     await state.set_state(Setup.import_config)
-    await callback.message.answer("Пришлите bumpgroups.json (до 1 МБ). Группы будут заменены; работа после импорта будет на паузе.")
+    await show_prompt(callback.message, "Пришлите bumpgroups.json (до 1 МБ). Группы будут заменены; работа после импорта будет на паузе.")
 
 
 @router.message(Setup.import_config, F.document)
@@ -495,7 +500,7 @@ async def import_file(message: types.Message, state: FSMContext):
     if not await auth_message(message, state):
         return
     if message.document.file_size and message.document.file_size > 1_000_000:
-        return await message.answer("Максимальный размер — 1 МБ.")
+        return await show_prompt(message, "Максимальный размер — 1 МБ.")
     try:
         file = await message.bot.get_file(message.document.file_id)
         buffer = BytesIO()
@@ -508,7 +513,7 @@ async def import_file(message: types.Message, state: FSMContext):
         payload["config"]["enabled"] = False
         save_config(payload["config"])
     except (ValueError, TypeError, OSError) as exc:
-        return await message.answer("Не удалось импортировать конфиг: " + str(exc)[:200])
+        return await show_prompt(message, "Не удалось импортировать конфиг: " + str(exc)[:200])
     await state.clear()
     await show_main(message, "Группы импортированы. Проверьте настройки и включите работу модуля.")
 
