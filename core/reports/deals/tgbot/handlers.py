@@ -11,16 +11,18 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from settings import Settings as MainSettings
 from tgbot.helpful import do_auth
+from tgbot.menu_navigation import update_menu_after_work
 from plbot.playerokbot import get_playerok_bot
 
 from ..meta import NAME
 from ..plbot.handlers import save_history, sync_seller_history
-from ..daily_report import REPORT_TZ as DAILY_TZ, fetch_report, format_report
+from ..daily_report import REPORT_TZ as DAILY_TZ, REPORT_TIMEOUT, fetch_report, format_report
 
 router = Router()
 REPORT_TZ = ZoneInfo("Europe/Kaliningrad")
 logger = getLogger(NAME)
 HISTORY_SYNC_TIMEOUT = 45
+_daily_jobs = {}
 
 
 def history_keyboard():
@@ -43,14 +45,46 @@ async def show_daily_report(message):
     playerok = get_playerok_bot()
     if playerok is None:
         return await message.answer("Playerok-бот ещё не запущен.")
-    progress = await message.answer("⏳ Собираю отчёт за вчера…")
+    key = (message.chat.id, message.message_thread_id)
+    existing = _daily_jobs.get(key, {})
+    text = existing.get("text", "⏳ Собираю отчёт за вчера… Можно пользоваться меню.")
+    progress = await message.answer(text, reply_markup=history_keyboard())
+    if key in _daily_jobs:
+        _daily_jobs[key]["message"] = progress
+        return
+    day = datetime.now(DAILY_TZ).date() - timedelta(days=1)
+    job = {"message": progress}
+    _daily_jobs[key] = job
+    job["task"] = asyncio.create_task(build_daily_report(playerok.account, day, key, job))
+
+
+async def build_daily_report(account, day, key, job):
+    logger.info("Начат сбор ежедневного отчёта за %s", day)
+    worker = asyncio.create_task(asyncio.to_thread(fetch_report, account, day))
     try:
-        day = datetime.now(DAILY_TZ).date() - timedelta(days=1)
-        report = await asyncio.to_thread(fetch_report, playerok.account, day)
+        try:
+            report = await asyncio.wait_for(asyncio.shield(worker), timeout=REPORT_TIMEOUT)
+            text = format_report(report)
+        except TimeoutError:
+            logger.warning("Превышено время формирования отчёта за %s", day)
+            text = "Playerok долго отвечает. Сбор отчёта превысил 2 минуты. Попробуйте позже."
+        except Exception:
+            logger.exception("Не удалось сформировать отчёт за вчера")
+            text = "Не удалось получить полный отчёт. Проверьте доступ к Playerok и журнал бота."
+        job["text"] = text
+        await update_menu_after_work(job["message"], text, history_keyboard())
     except Exception:
-        logger.exception("Не удалось сформировать отчёт за вчера")
-        return await progress.edit_text("Не удалось получить полный отчёт. Проверьте доступ к Playerok и журнал бота.")
-    await progress.edit_text(format_report(report), reply_markup=history_keyboard())
+        logger.exception("Не удалось отобразить результат отчёта")
+    finally:
+        # A timeout cannot stop an in-flight HTTP request in a thread. Keep it
+        # registered until it finishes so a repeated click cannot start a duplicate.
+        try:
+            try:
+                await worker
+            except Exception:
+                pass
+        finally:
+            _daily_jobs.pop(key, None)
 
 
 @router.message(Command("deals_report"))

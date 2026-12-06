@@ -231,6 +231,25 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.message_id, original_id)
             self.assertEqual(request.reply_markup.inline_keyboard[0][0].callback_data, "bg:group:example")
 
+    async def test_background_report_does_not_overwrite_menu_opened_later(self):
+        progress = SimpleNamespace(message_id=1, edit_text=AsyncMock())
+        key = (1, None)
+        self.nav.menus[key] = progress
+        self.nav.locks[key] = asyncio.Lock()
+        current = navigation.Navigation(key, 1, progress, self.state, asyncio.current_task(), owner=self.nav)
+        token = navigation._navigation.set(current)
+        try:
+            self.nav.menus[key] = message(1, bot=True)
+            result = await navigation.update_menu_after_work(progress, 'report', KEYBOARD)
+            self.assertIsNone(result)
+            progress.edit_text.assert_not_awaited()
+            self.nav.menus[key] = progress
+            progress.edit_text.return_value = message(1, bot=True)
+            await navigation.update_menu_after_work(progress, 'report', KEYBOARD)
+            progress.edit_text.assert_awaited_once()
+        finally:
+            navigation._navigation.reset(token)
+
 
 if __name__ == "__main__":
     unittest.main()

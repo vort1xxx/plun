@@ -4,11 +4,10 @@ from copy import copy
 import logging
 import time as clock
 
-from playerokapi.enums import ItemDealDirections
-
 logger = logging.getLogger("dealsreport.daily")
 REPORT_TZ = timezone(timedelta(hours=2), "Kaliningrad")
 MAX_PAGES = 1000
+REPORT_TIMEOUT = 120
 
 
 def as_datetime(value):
@@ -60,37 +59,12 @@ def purchase_datetime(deal):
     return as_datetime(getattr(getattr(deal, "transaction", None), "created_at", None))
 
 
-def complete_report_deals(account, deals, day):
-    result = []
-    for deal in deals:
-        if enum_name(getattr(deal, "status", None)) == "ROLLED_BACK":
-            continue
-        purchased = purchase_datetime(deal)
-        price = getattr(getattr(deal, "item", None), "price", None)
-        if purchased is None or (purchased.date() == day and price is None):
-            detail = account.get_deal(deal.id)
-            if detail is None or str(getattr(detail, "id", "")) != str(deal.id):
-                raise ValueError(f"Не получены подробности сделки {deal.id}")
-            merged = copy(deal)
-            for field in ("created_at", "logs", "transaction", "item", "status", "completed_at"):
-                value = getattr(detail, field, None)
-                if value is not None:
-                    # Preserve a price present in the list if the detail only has an item ID.
-                    if field == "item" and getattr(value, "price", None) is None and price is not None:
-                        continue
-                    setattr(merged, field, value)
-            deal = merged
-            clock.sleep(0.2)
-        if enum_name(getattr(deal, "status", None)) != "ROLLED_BACK" and purchase_datetime(deal) is None:
-            raise ValueError(f"Не удалось получить дату покупки сделки {deal.id}; отчёт неполный")
-        result.append(deal)
-    return result
-
-
-def all_pages(fetch, field, **kwargs):
+def all_pages(fetch, field, deadline=None, **kwargs):
     records, seen_ids, seen_cursors = [], set(), set()
     cursor = None
     for _ in range(MAX_PAGES):
+        if deadline is not None and clock.monotonic() >= deadline:
+            raise TimeoutError("Превышено время сбора отчёта")
         page = fetch(count=24, after_cursor=cursor, **kwargs)
         rows = getattr(page, field, None)
         if not isinstance(rows, list):
@@ -171,12 +145,34 @@ def build_report(day, deals, transactions, balance, captured_at=None):
 
 
 def fetch_report(account, day):
-    deals = all_pages(account.get_deals, "deals", direction=ItemDealDirections.OUT)
-    deals = complete_report_deals(account, deals, day)
+    deadline = clock.monotonic() + REPORT_TIMEOUT
     start = datetime.combine(day, time.min, REPORT_TZ).astimezone(timezone.utc).replace(tzinfo=None)
     end = datetime.combine(day + timedelta(days=1), time.min, REPORT_TZ).astimezone(timezone.utc).replace(tzinfo=None)
-    transactions = all_pages(account.get_transactions, "transactions", from_date=start, to_date=end)
-    account.get()
+    transactions = all_pages(account.get_transactions, "transactions", deadline=deadline, from_date=start, to_date=end)
+    logger.info("Отчёт за %s: загружено операций за день=%s", day, len(transactions))
+    deals, seen = [], set()
+    for transaction in transactions:
+        if (enum_name(getattr(transaction, "operation", None)) != "SELL"
+                or enum_name(getattr(transaction, "status", None)) not in {"PENDING", "PROCESSING", "CONFIRMED"}
+                or local_day(getattr(transaction, "created_at", None)) != day):
+            continue
+        deal_id = getattr(getattr(transaction, "props", None), "deal_id", None)
+        if not deal_id:
+            raise ValueError("Playerok не передал ID сделки для операции продажи")
+        if deal_id in seen:
+            continue
+        if clock.monotonic() >= deadline:
+            raise TimeoutError("Превышено время сбора отчёта")
+        detail = account.get_deal(deal_id)
+        if detail is None or str(getattr(detail, "id", "")) != str(deal_id):
+            raise ValueError(f"Не получены подробности сделки {deal_id}")
+        detail = copy(detail)
+        if purchase_datetime(detail) is None:
+            detail.created_at = transaction.created_at
+        deals.append(detail)
+        seen.add(deal_id)
+        clock.sleep(0.2)
+    logger.info("Отчёт за %s: операций=%s, продаж=%s", day, len(transactions), len(deals))
     balance = getattr(getattr(account, "profile", None), "balance", None)
     if balance is None:
         raise ValueError("API не передал баланс профиля")

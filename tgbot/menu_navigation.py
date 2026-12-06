@@ -25,6 +25,7 @@ class Navigation:
     state: object
     task: object
     modules_back: bool = False
+    owner: object = None
 
 
 class MenuNavigation(BaseMiddleware, BaseRequestMiddleware):
@@ -51,7 +52,7 @@ class MenuNavigation(BaseMiddleware, BaseRequestMiddleware):
             if not message_id and isinstance(event, CallbackQuery) and getattr(message, "reply_markup", None):
                 message_id = message.message_id
             current = Navigation(key, message_id, previous or message, state, asyncio.current_task(),
-                                 isinstance(event, CallbackQuery) and (event.data or "").startswith("mm:open:"))
+                                 isinstance(event, CallbackQuery) and (event.data or "").startswith("mm:open:"), self)
             token = _navigation.set(current)
             try:
                 return await handler(event, data)
@@ -159,4 +160,30 @@ class MenuNavigation(BaseMiddleware, BaseRequestMiddleware):
             self.menus[current.key] = result
             if current.state:
                 await current.state.update_data(accent_message_id=result.message_id)
+        return result
+
+
+async def update_menu_after_work(message, text, reply_markup):
+    """Publish a background result only while its progress screen is still open."""
+    current = _navigation.get()
+    if current is None:
+        return await message.edit_text(text, reply_markup=reply_markup)
+    owner = current.owner
+    async with owner.locks[current.key]:
+        if owner.menus.get(current.key) is not message:
+            return None
+        try:
+            result = await message.edit_text(text, reply_markup=reply_markup)
+        except TelegramBadRequest as exc:
+            if "message is not modified" in exc.message.lower():
+                return message
+            if not any(reason in exc.message.lower() for reason in (
+                "message to edit not found", "message can't be edited", "message cannot be edited",
+            )):
+                raise
+            await owner.discard(message.bot, message.chat.id, message.message_id)
+            result = await message.answer(text, reply_markup=reply_markup)
+        owner.menus[current.key] = result
+        if current.state:
+            await current.state.update_data(accent_message_id=result.message_id)
         return result

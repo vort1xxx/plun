@@ -22,13 +22,27 @@ def extract(path, namespace):
 ns = dict(date=date, datetime=datetime, time=time, timedelta=timedelta, timezone=timezone,
           copy=copy,
           Decimal=Decimal, InvalidOperation=InvalidOperation, REPORT_TZ=timezone(timedelta(hours=2)),
-          MAX_PAGES=1000, clock=SimpleNamespace(sleep=Mock()), ItemDealDirections=SimpleNamespace(OUT="OUT"))
+          MAX_PAGES=1000, REPORT_TIMEOUT=120, logger=logging.getLogger('test'),
+          clock=SimpleNamespace(sleep=Mock(), monotonic=lambda: 0))
 extract("daily_report.py", ns)
 
 
 def deal(did, created, completed=None, status="PAID", price=100):
     return SimpleNamespace(id=did, created_at=created, completed_at=completed, status=status,
                            item=SimpleNamespace(price=price))
+
+
+def sale(did='sale', status='PENDING', operation='SELL'):
+    return SimpleNamespace(id='tx-' + did, created_at='2026-10-09T12:00:00Z', operation=operation,
+                           status=status, props=SimpleNamespace(deal_id=did))
+
+
+def account_for(transactions, details):
+    return SimpleNamespace(get_deals=Mock(side_effect=AssertionError('Full history must not be fetched')),
+                           get_deal=Mock(side_effect=lambda did: details[did]),
+                           get_transactions=Mock(return_value=SimpleNamespace(transactions=transactions,
+                               page_info=SimpleNamespace(has_next_page=False))),
+                           profile=SimpleNamespace(balance=SimpleNamespace(frozen=0, pending_income=0)))
 
 
 class DailyTests(unittest.TestCase):
@@ -42,19 +56,14 @@ class DailyTests(unittest.TestCase):
         ))
 
     def test_missing_list_dates_are_loaded_from_paid_logs(self):
-        summary = deal('sale', None, price='324.00')
-        detail = deal('sale', None, completed='2026-10-10T12:00:00Z', status='CONFIRMED', price=None)
+        detail = deal('sale', None, completed='2026-10-10T12:00:00Z', status='CONFIRMED', price='324.00')
         detail.logs = [SimpleNamespace(event='PAID', created_at='2026-10-08T22:30:00Z'),
                        SimpleNamespace(event='DEAL_CONFIRMED', created_at='2026-10-10T12:00:00Z')]
-        account = SimpleNamespace(
-            get_deals=Mock(return_value=SimpleNamespace(deals=[summary], page_info=SimpleNamespace(has_next_page=False))),
-            get_deal=Mock(return_value=detail),
-            get_transactions=Mock(return_value=SimpleNamespace(transactions=[], page_info=SimpleNamespace(has_next_page=False))),
-            get=Mock(), profile=SimpleNamespace(balance=SimpleNamespace(frozen=0, pending_income=0)))
+        account = account_for([sale()], {'sale': detail})
         report = ns['fetch_report'](account, date(2026, 10, 9))
         self.assertEqual((report['count'], report['sales'], report['warnings']), (1, '324.00', []))
         account.get_deal.assert_called_once_with('sale')
-        self.assertIsNone(summary.created_at)
+        self.assertIsNone(detail.created_at)
 
     def test_payment_log_precedes_later_transaction_date(self):
         sale = deal('sale', None)
@@ -63,16 +72,23 @@ class DailyTests(unittest.TestCase):
         report = ns['build_report'](date(2026, 10, 9), [sale], [], SimpleNamespace(frozen=0, pending_income=0))
         self.assertEqual(report['sales'], '100')
 
-    def test_unresolved_purchase_date_does_not_produce_zero_report(self):
-        sale = deal('sale', None)
-        account = SimpleNamespace(get_deal=Mock(return_value=sale))
-        with self.assertRaisesRegex(ValueError, 'дату покупки'):
-            ns['complete_report_deals'](account, [sale], date(2026, 10, 9))
+    def test_missing_deal_id_does_not_produce_zero_report(self):
+        account = account_for([sale(did='')], {})
+        with self.assertRaisesRegex(ValueError, 'ID сделки'):
+            ns['fetch_report'](account, date(2026, 10, 9))
 
-    def test_known_purchase_date_avoids_detail_request(self):
-        sale = deal('sale', '2026-10-09T12:00:00Z')
-        account = SimpleNamespace(get_deal=Mock())
-        self.assertEqual(ns['complete_report_deals'](account, [sale], date(2026, 10, 9)), [sale])
+    def test_only_day_sales_are_fetched_once_including_pending(self):
+        transactions = [sale(), sale(), sale('failed', status='FAILED'), sale('buy', operation='BUY'),
+                        sale('refunded', status='ROLLED_BACK')]
+        account = account_for(transactions, {'sale': deal('sale', None, price=324)})
+        report = ns['fetch_report'](account, date(2026, 10, 9))
+        self.assertEqual(report['sales'], '324')
+        account.get_deal.assert_called_once_with('sale')
+        account.get_deals.assert_not_called()
+
+    def test_day_without_sales_does_not_fetch_deals(self):
+        account = account_for([], {})
+        self.assertEqual(ns['fetch_report'](account, date(2026, 10, 9))['sales'], '0')
         account.get_deal.assert_not_called()
 
     def test_six_metrics_and_confirmation_day(self):
