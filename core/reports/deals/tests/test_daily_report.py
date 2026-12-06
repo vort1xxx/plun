@@ -23,6 +23,7 @@ ns = dict(date=date, datetime=datetime, time=time, timedelta=timedelta, timezone
           copy=copy,
           Decimal=Decimal, InvalidOperation=InvalidOperation, REPORT_TZ=timezone(timedelta(hours=2)),
           MAX_PAGES=1000, REPORT_TIMEOUT=120, logger=logging.getLogger('test'),
+          ItemDealDirections=SimpleNamespace(OUT='OUT'),
           clock=SimpleNamespace(sleep=Mock(), monotonic=lambda: 0))
 extract("daily_report.py", ns)
 
@@ -74,8 +75,37 @@ class DailyTests(unittest.TestCase):
 
     def test_missing_deal_id_does_not_produce_zero_report(self):
         account = account_for([sale(did='')], {})
-        with self.assertRaisesRegex(ValueError, 'ID сделки'):
+        account.get_deals = Mock(return_value=SimpleNamespace(deals=[], page_info=SimpleNamespace(has_next_page=False)))
+        with self.assertRaisesRegex(ValueError, 'Не удалось связать'):
             ns['fetch_report'](account, date(2026, 10, 9))
+
+    def test_sale_without_props_is_matched_to_deal_by_transaction_id(self):
+        from playerokapi.parser import transaction, item_deal
+        tx = transaction(dict(id='tx-1', operation='SELL', status='PENDING',
+                              createdAt='2026-10-09T12:00:00Z', value=280, fee=20))
+        summary = item_deal(dict(id='deal-1', status='SENT', direction='OUT',
+                                transaction=dict(id='tx-1'),
+                                item=dict(__typename='MyItemProfile', id='item-1', price=300)))
+        old = deal('old', None, price=999)
+        old.transaction = SimpleNamespace(id='tx-old')
+        account = account_for([tx], {})
+        account.get_deals = Mock(side_effect=[
+            SimpleNamespace(deals=[old], page_info=SimpleNamespace(has_next_page=True, end_cursor='next')),
+            SimpleNamespace(deals=[summary], page_info=SimpleNamespace(has_next_page=False))])
+        report = ns['fetch_report'](account, date(2026, 10, 9))
+        self.assertEqual((report['sales'], report['count'], report['warnings']), ('300', 1, []))
+        account.get_deal.assert_not_called()
+        self.assertIsNone(summary.created_at)
+
+    def test_missing_price_in_reverse_match_loads_only_matching_deal(self):
+        tx = sale()
+        tx.props = SimpleNamespace(deal_id=None)
+        summary = deal('sale', None, price=None)
+        summary.transaction = SimpleNamespace(id=tx.id)
+        account = account_for([tx], {'sale': deal('sale', None, price=324)})
+        account.get_deals = Mock(return_value=SimpleNamespace(deals=[summary], page_info=SimpleNamespace(has_next_page=False)))
+        self.assertEqual(ns['fetch_report'](account, date(2026, 10, 9))['sales'], '324')
+        account.get_deal.assert_called_once_with('sale')
 
     def test_only_day_sales_are_fetched_once_including_pending(self):
         transactions = [sale(), sale(), sale('failed', status='FAILED'), sale('buy', operation='BUY'),

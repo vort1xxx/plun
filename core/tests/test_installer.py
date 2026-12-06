@@ -81,22 +81,36 @@ class InstallerTests(unittest.TestCase):
 
     def test_install_enables_updates_and_preserves_existing_source(self):
         (self.folder / 'deploy.py').write_text(
-            'import json\nfrom pathlib import Path\n'
+            'import json\nfrom pathlib import Path\nfrom contextlib import nullcontext\n'
             'def read_json(path, default=None):\n'
             '    return json.loads(path.read_text()) if path.exists() else default\n'
-            'def setup_repository(root, repo, branch, key=None):\n'
-            '    (root / "updates.json").write_text(json.dumps(dict(repo=repo, branch=branch, key=key)))\n',
+            'def validate_source(repo, branch, key):\n'
+            '    return dict(repo=repo, branch=branch, key=key)\n'
+            'def deployment_lock(path):\n'
+            '    return nullcontext()\n'
+            'def write_json(path, value):\n'
+            '    path.parent.mkdir(exist_ok=True)\n'
+            '    path.write_text(json.dumps(value))\n',
             encoding='utf-8')
         for saved in (None, dict(repo='git@github.com:owner/custom.git', branch='production', key='/root/key')):
             with self.subTest(saved=saved):
                 if saved:
                     state = self.folder / '.deploy'
-                    state.mkdir()
+                    state.mkdir(exist_ok=True)
                     (state / 'config.json').write_text(json.dumps(saved), encoding='utf-8')
-                self.run_bash('source "$1"; BOT_DIR="$2"; VENV_PYTHON="$3"; configure_updates',
+                result = self.run_bash('source "$1"; BOT_DIR="$2"; VENV_PYTHON="$3"; UPDATE_UNITS_DIR="$BOT_DIR/units"; '
+                                      'systemctl() { printf "stub:%s\\n" "$*"; }; configure_updates',
                               PROJECT / 'install.sh', self.folder, Path(sys.executable))
-                actual = json.loads((self.folder / 'updates.json').read_text())
+                actual = json.loads((self.folder / '.deploy/config.json').read_text())
                 self.assertEqual(actual, saved or dict(repo='https://github.com/vort1xxx/plun.git', branch='main', key=None))
+                self.assertIn('stub:daemon-reload', result.stdout)
+                self.assertIn('stub:enable --now playerokuniversal-update.timer', result.stdout)
+                from deploy import write_units
+                expected = self.folder / 'expected_units'
+                expected.mkdir(exist_ok=True)
+                write_units(expected)
+                for name in ('playerokuniversal-update.service', 'playerokuniversal-update.timer'):
+                    self.assertEqual((self.folder / 'units' / name).read_text(), (expected / name).read_text())
 
 
 if __name__ == '__main__':

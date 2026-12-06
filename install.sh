@@ -11,6 +11,7 @@ PYTHON="python3.12"
 VENV_PYTHON="${BOT_DIR}/venv/bin/python"
 UPDATE_REPO="https://github.com/vort1xxx/plun.git"
 UPDATE_BRANCH="main"
+UPDATE_UNITS_DIR="/etc/systemd/system"
 
 info() { printf '\n%s\n' "$*"; }
 error() { printf '\nОшибка: %s\n' "$*" >&2; exit 1; }
@@ -213,6 +214,34 @@ BOTCMD
   chmod 755 "$COMMAND_FILE"
 }
 
+write_update_units() {
+  mkdir -p -- "$UPDATE_UNITS_DIR"
+  cat > "$UPDATE_UNITS_DIR/${BOT_NAME}-update.service" <<'UNIT'
+[Unit]
+Description=Playerok update from GitHub
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pluniversal update --automatic
+TimeoutStartSec=30min
+UNIT
+  cat > "$UPDATE_UNITS_DIR/${BOT_NAME}-update.timer" <<'UNIT'
+[Unit]
+Description=Check Playerok updates every five minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
+UNIT
+  chmod 644 "$UPDATE_UNITS_DIR/${BOT_NAME}-update.service" "$UPDATE_UNITS_DIR/${BOT_NAME}-update.timer"
+}
+
 configure_updates() {
   if ! command -v git >/dev/null 2>&1; then
     command -v apt-get >/dev/null 2>&1 || error "Для автообновления установите git."
@@ -225,12 +254,17 @@ from pathlib import Path
 
 root = Path(sys.argv[1])
 sys.path.insert(0, str(root))
-from deploy import read_json, setup_repository
+from deploy import deployment_lock, read_json, validate_source, write_json
 
 config = read_json(root / '.deploy/config.json', {})
-setup_repository(root, config.get('repo') or sys.argv[2],
-                 config.get('branch') or sys.argv[3], key=config.get('key'))
+config = validate_source(config.get('repo') or sys.argv[2],
+                         config.get('branch') or sys.argv[3], config.get('key'))
+with deployment_lock(root / '.deploy'):
+    write_json(root / '.deploy/config.json', config)
 PY
+  write_update_units
+  systemctl daemon-reload
+  systemctl enable --now "${BOT_NAME}-update.timer"
 }
 
 main() {

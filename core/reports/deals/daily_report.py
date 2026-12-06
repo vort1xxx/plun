@@ -4,6 +4,8 @@ from copy import copy
 import logging
 import time as clock
 
+from playerokapi.enums import ItemDealDirections
+
 logger = logging.getLogger("dealsreport.daily")
 REPORT_TZ = timezone(timedelta(hours=2), "Kaliningrad")
 MAX_PAGES = 1000
@@ -150,20 +152,34 @@ def fetch_report(account, day):
     end = datetime.combine(day + timedelta(days=1), time.min, REPORT_TZ).astimezone(timezone.utc).replace(tzinfo=None)
     transactions = all_pages(account.get_transactions, "transactions", deadline=deadline, from_date=start, to_date=end)
     logger.info("Отчёт за %s: загружено операций за день=%s", day, len(transactions))
+    sales = [transaction for transaction in transactions
+             if enum_name(getattr(transaction, "operation", None)) == "SELL"
+             and enum_name(getattr(transaction, "status", None)) in {"PENDING", "PROCESSING", "CONFIRMED"}
+             and local_day(getattr(transaction, "created_at", None)) == day]
+    transaction_deals = {}
+    if any(not getattr(getattr(transaction, "props", None), "deal_id", None) for transaction in sales):
+        # The transactions query can omit props.dealId. The seller's deal list
+        # exposes the reverse relationship through deal.transaction.id.
+        summaries = all_pages(account.get_deals, "deals", deadline=deadline, direction=ItemDealDirections.OUT)
+        for summary in summaries:
+            transaction_id = getattr(getattr(summary, "transaction", None), "id", None)
+            if transaction_id:
+                transaction_deals[str(transaction_id)] = summary
+        logger.info("Отчёт за %s: связей сделок с транзакциями=%s", day, len(transaction_deals))
     deals, seen = [], set()
-    for transaction in transactions:
-        if (enum_name(getattr(transaction, "operation", None)) != "SELL"
-                or enum_name(getattr(transaction, "status", None)) not in {"PENDING", "PROCESSING", "CONFIRMED"}
-                or local_day(getattr(transaction, "created_at", None)) != day):
-            continue
-        deal_id = getattr(getattr(transaction, "props", None), "deal_id", None)
+    for transaction in sales:
+        summary = transaction_deals.get(str(transaction.id))
+        deal_id = (getattr(getattr(transaction, "props", None), "deal_id", None)
+                   or getattr(summary, "id", None))
         if not deal_id:
-            raise ValueError("Playerok не передал ID сделки для операции продажи")
+            raise ValueError(f"Не удалось связать операцию продажи {transaction.id} со сделкой через props.dealId или transaction.id")
         if deal_id in seen:
             continue
         if clock.monotonic() >= deadline:
             raise TimeoutError("Превышено время сбора отчёта")
-        detail = account.get_deal(deal_id)
+        detail = summary
+        if detail is None or getattr(getattr(detail, "item", None), "price", None) is None:
+            detail = account.get_deal(deal_id)
         if detail is None or str(getattr(detail, "id", "")) != str(deal_id):
             raise ValueError(f"Не получены подробности сделки {deal_id}")
         detail = copy(detail)
