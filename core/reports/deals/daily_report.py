@@ -1,5 +1,6 @@
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from copy import copy
 import logging
 import time as clock
 
@@ -46,6 +47,46 @@ def enum_name(value):
     return getattr(value, "name", str(value or ""))
 
 
+def purchase_datetime(deal):
+    created = as_datetime(getattr(deal, "created_at", None))
+    if created:
+        return created
+    paid_dates = [as_datetime(getattr(entry, "created_at", None))
+                  for entry in (getattr(deal, "logs", None) or [])
+                  if enum_name(getattr(entry, "event", None)) == "PAID"]
+    paid_dates = [value for value in paid_dates if value is not None]
+    if paid_dates:
+        return min(paid_dates)
+    return as_datetime(getattr(getattr(deal, "transaction", None), "created_at", None))
+
+
+def complete_report_deals(account, deals, day):
+    result = []
+    for deal in deals:
+        if enum_name(getattr(deal, "status", None)) == "ROLLED_BACK":
+            continue
+        purchased = purchase_datetime(deal)
+        price = getattr(getattr(deal, "item", None), "price", None)
+        if purchased is None or (purchased.date() == day and price is None):
+            detail = account.get_deal(deal.id)
+            if detail is None or str(getattr(detail, "id", "")) != str(deal.id):
+                raise ValueError(f"Не получены подробности сделки {deal.id}")
+            merged = copy(deal)
+            for field in ("created_at", "logs", "transaction", "item", "status", "completed_at"):
+                value = getattr(detail, field, None)
+                if value is not None:
+                    # Preserve a price present in the list if the detail only has an item ID.
+                    if field == "item" and getattr(value, "price", None) is None and price is not None:
+                        continue
+                    setattr(merged, field, value)
+            deal = merged
+            clock.sleep(0.2)
+        if enum_name(getattr(deal, "status", None)) != "ROLLED_BACK" and purchase_datetime(deal) is None:
+            raise ValueError(f"Не удалось получить дату покупки сделки {deal.id}; отчёт неполный")
+        result.append(deal)
+    return result
+
+
 def all_pages(fetch, field, **kwargs):
     records, seen_ids, seen_cursors = [], set(), set()
     cursor = None
@@ -84,9 +125,8 @@ def build_report(day, deals, transactions, balance, captured_at=None):
         status = enum_name(getattr(deal, "status", None))
         if status == "ROLLED_BACK":
             continue
-        created = local_day(getattr(deal, "created_at", None))
-        if created is None:
-            created = local_day(getattr(getattr(deal, "transaction", None), "created_at", None))
+        purchased = purchase_datetime(deal)
+        created = purchased.date() if purchased else None
         completed = local_day(getattr(deal, "completed_at", None))
         is_confirmed = status in {"CONFIRMED", "CONFIRMED_AUTOMATICALLY"}
         try:
@@ -132,6 +172,7 @@ def build_report(day, deals, transactions, balance, captured_at=None):
 
 def fetch_report(account, day):
     deals = all_pages(account.get_deals, "deals", direction=ItemDealDirections.OUT)
+    deals = complete_report_deals(account, deals, day)
     start = datetime.combine(day, time.min, REPORT_TZ).astimezone(timezone.utc).replace(tzinfo=None)
     end = datetime.combine(day + timedelta(days=1), time.min, REPORT_TZ).astimezone(timezone.utc).replace(tzinfo=None)
     transactions = all_pages(account.get_transactions, "transactions", from_date=start, to_date=end)
@@ -149,9 +190,8 @@ def rub(value):
 def format_report(report):
     day = date.fromisoformat(report["day"]).strftime("%d.%m.%Y")
     text = (f"📊 Ежедневный отчёт Playerok за {day}\n🕒 Калининград\n\n"
-            f"1. Кол-во совершённых сделок: {report['count']}\n"
-            f"2. Сумма совершённых сделок: {rub(report['sales'])}\n"
-            f"3. Расходы на платное продвижение: {rub(report['expenses'])}")
+            f"Сумма сделок: {rub(report['sales'])}\n"
+            f"Затраты на платное продвижение: {rub(report['expenses'])}")
     if report["warnings"]:
         text += "\n\n⚠️ " + "\n".join(report["warnings"])
     return text

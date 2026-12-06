@@ -109,7 +109,7 @@ bootstrap_main() {
   # Serialize bootstrap runs, including ones started for different target folders.
   bootstrap_lock
   bootstrap_download
-  bash "$BOOTSTRAP_DIR/install.sh" --no-start
+  bash "$BOOTSTRAP_DIR/install.sh" --no-start --no-auto-update
   "$BOOTSTRAP_CONTROLLER" update-setup --repo "$BOOTSTRAP_REPO" --branch "$BOOTSTRAP_BRANCH" --no-enable
   # Record the installed version while the bot and update timer are still stopped.
   "$BOOTSTRAP_CONTROLLER" update

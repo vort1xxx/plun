@@ -1,6 +1,6 @@
 import ast
 from concurrent.futures import Future
-from copy import deepcopy
+from copy import copy, deepcopy
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import logging
@@ -20,6 +20,7 @@ def extract(path, namespace):
 
 
 ns = dict(date=date, datetime=datetime, time=time, timedelta=timedelta, timezone=timezone,
+          copy=copy,
           Decimal=Decimal, InvalidOperation=InvalidOperation, REPORT_TZ=timezone(timedelta(hours=2)),
           MAX_PAGES=1000, clock=SimpleNamespace(sleep=Mock()), ItemDealDirections=SimpleNamespace(OUT="OUT"))
 extract("daily_report.py", ns)
@@ -36,10 +37,43 @@ class DailyTests(unittest.TestCase):
         self.assertEqual(ns["format_report"](report), (
             "📊 Ежедневный отчёт Playerok за 17.11.2026\n"
             "🕒 Калининград\n\n"
-            "1. Кол-во совершённых сделок: 4\n"
-            "2. Сумма совершённых сделок: 324,00 ₽\n"
-            "3. Расходы на платное продвижение: 114,00 ₽"
+            "Сумма сделок: 324,00 ₽\n"
+            "Затраты на платное продвижение: 114,00 ₽"
         ))
+
+    def test_missing_list_dates_are_loaded_from_paid_logs(self):
+        summary = deal('sale', None, price='324.00')
+        detail = deal('sale', None, completed='2026-10-10T12:00:00Z', status='CONFIRMED', price=None)
+        detail.logs = [SimpleNamespace(event='PAID', created_at='2026-10-08T22:30:00Z'),
+                       SimpleNamespace(event='DEAL_CONFIRMED', created_at='2026-10-10T12:00:00Z')]
+        account = SimpleNamespace(
+            get_deals=Mock(return_value=SimpleNamespace(deals=[summary], page_info=SimpleNamespace(has_next_page=False))),
+            get_deal=Mock(return_value=detail),
+            get_transactions=Mock(return_value=SimpleNamespace(transactions=[], page_info=SimpleNamespace(has_next_page=False))),
+            get=Mock(), profile=SimpleNamespace(balance=SimpleNamespace(frozen=0, pending_income=0)))
+        report = ns['fetch_report'](account, date(2026, 10, 9))
+        self.assertEqual((report['count'], report['sales'], report['warnings']), (1, '324.00', []))
+        account.get_deal.assert_called_once_with('sale')
+        self.assertIsNone(summary.created_at)
+
+    def test_payment_log_precedes_later_transaction_date(self):
+        sale = deal('sale', None)
+        sale.logs = [SimpleNamespace(event='PAID', created_at='2026-10-09T12:00:00Z')]
+        sale.transaction = SimpleNamespace(created_at='2026-10-10T12:00:00Z')
+        report = ns['build_report'](date(2026, 10, 9), [sale], [], SimpleNamespace(frozen=0, pending_income=0))
+        self.assertEqual(report['sales'], '100')
+
+    def test_unresolved_purchase_date_does_not_produce_zero_report(self):
+        sale = deal('sale', None)
+        account = SimpleNamespace(get_deal=Mock(return_value=sale))
+        with self.assertRaisesRegex(ValueError, 'дату покупки'):
+            ns['complete_report_deals'](account, [sale], date(2026, 10, 9))
+
+    def test_known_purchase_date_avoids_detail_request(self):
+        sale = deal('sale', '2026-10-09T12:00:00Z')
+        account = SimpleNamespace(get_deal=Mock())
+        self.assertEqual(ns['complete_report_deals'](account, [sale], date(2026, 10, 9)), [sale])
+        account.get_deal.assert_not_called()
 
     def test_six_metrics_and_confirmation_day(self):
         sales = [deal("a", "2026-10-09T10:00:00Z", "2026-10-09T12:00:00Z", "CONFIRMED", 100),

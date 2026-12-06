@@ -89,7 +89,7 @@ bootstrap_main --dir "$8" --no-setup
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.target / "bot.py").exists())
         lines = self.log.read_text().splitlines()
-        self.assertEqual(lines[0], "install --no-start")
+        self.assertEqual(lines[0], "install --no-start --no-auto-update")
         self.assertIn("controller update-setup", lines[1])
         self.assertIn("--no-enable", lines[1])
         self.assertEqual(lines[2], "controller update")

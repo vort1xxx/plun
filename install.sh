@@ -9,6 +9,8 @@ CMD="pluniversal"
 COMMAND_FILE="/usr/local/bin/${CMD}"
 PYTHON="python3.12"
 VENV_PYTHON="${BOT_DIR}/venv/bin/python"
+UPDATE_REPO="https://github.com/vort1xxx/plun.git"
+UPDATE_BRANCH="main"
 
 info() { printf '\n%s\n' "$*"; }
 error() { printf '\nОшибка: %s\n' "$*" >&2; exit 1; }
@@ -211,16 +213,38 @@ BOTCMD
   chmod 755 "$COMMAND_FILE"
 }
 
+configure_updates() {
+  if ! command -v git >/dev/null 2>&1; then
+    command -v apt-get >/dev/null 2>&1 || error "Для автообновления установите git."
+    apt-get update
+    apt-get install -y git ca-certificates
+  fi
+  "$VENV_PYTHON" - "$BOT_DIR" "$UPDATE_REPO" "$UPDATE_BRANCH" <<'PY'
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root))
+from deploy import read_json, setup_repository
+
+config = read_json(root / '.deploy/config.json', {})
+setup_repository(root, config.get('repo') or sys.argv[2],
+                 config.get('branch') or sys.argv[3], key=config.get('key'))
+PY
+}
+
 main() {
-  local service_only=false no_start=false
+  local service_only=false no_start=false auto_update=true
   while (($#)); do
     case "$1" in
       --service-only) service_only=true ;;
       --no-start) no_start=true ;;
+      --no-auto-update) auto_update=false ;;
       -h | --help)
-        printf 'Установка из папки бота: sudo bash install.sh [--service-only] [--no-start]\n'
+        printf 'Установка из папки бота: sudo bash install.sh [--service-only] [--no-start] [--no-auto-update]\n'
         printf -- '--service-only: использовать готовое venv без установки зависимостей.\n'
         printf -- '--no-start: создать сервис и автозапуск без запуска бота сейчас.\n'
+        printf -- '--no-auto-update: пропустить создание таймера автообновления.\n'
         return ;;
       *) error "Неизвестный параметр: $1" ;;
     esac
@@ -241,6 +265,10 @@ main() {
   systemctl daemon-reload
   systemctl enable "$BOT_NAME"
   info "Сервис ${BOT_NAME}.service создан для папки $BOT_DIR."
+  if [[ "$auto_update" == true ]]; then
+    configure_updates
+    info "Автообновление включено: GitHub проверяется каждые 5 минут."
+  fi
   if [[ "$no_start" == true ]]; then
     info "Для запуска: pluniversal start"
   elif is_configured; then

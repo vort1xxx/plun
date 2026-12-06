@@ -79,6 +79,25 @@ class InstallerTests(unittest.TestCase):
         result = self.run_bash('systemctl() { printf "stub:%s\\n" "$*"; }; export -f systemctl; bash "$1" start', self.controller)
         self.assertIn('stub:start playerokuniversal', result.stdout)
 
+    def test_install_enables_updates_and_preserves_existing_source(self):
+        (self.folder / 'deploy.py').write_text(
+            'import json\nfrom pathlib import Path\n'
+            'def read_json(path, default=None):\n'
+            '    return json.loads(path.read_text()) if path.exists() else default\n'
+            'def setup_repository(root, repo, branch, key=None):\n'
+            '    (root / "updates.json").write_text(json.dumps(dict(repo=repo, branch=branch, key=key)))\n',
+            encoding='utf-8')
+        for saved in (None, dict(repo='git@github.com:owner/custom.git', branch='production', key='/root/key')):
+            with self.subTest(saved=saved):
+                if saved:
+                    state = self.folder / '.deploy'
+                    state.mkdir()
+                    (state / 'config.json').write_text(json.dumps(saved), encoding='utf-8')
+                self.run_bash('source "$1"; BOT_DIR="$2"; VENV_PYTHON="$3"; configure_updates',
+                              PROJECT / 'install.sh', self.folder, Path(sys.executable))
+                actual = json.loads((self.folder / 'updates.json').read_text())
+                self.assertEqual(actual, saved or dict(repo='https://github.com/vort1xxx/plun.git', branch='main', key=None))
+
 
 if __name__ == '__main__':
     unittest.main()

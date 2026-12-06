@@ -17,7 +17,10 @@ sudo apt-get update && sudo apt-get install -y curl && curl -fsSL https://raw.gi
 Существующая папка или уже установленный сервис не перезаписываются.
 При ошибке зависимостей загруженные исходники остаются в папке установки:
 можно продолжить через sudo bash /opt/playerokuniversal/install.sh,
-затем sudo pluniversal setup и настройку автообновления по инструкции ниже.
+затем sudo pluniversal setup. install.sh автоматически создаёт и включает таймер
+автообновления. На новой установке используется vort1xxx/plun, ветка main;
+при повторной установке сохраняется источник из .deploy/config.json.
+Чтобы пропустить настройку таймера, укажите install.sh --no-auto-update.
 
 Публичный репозиторий
 
