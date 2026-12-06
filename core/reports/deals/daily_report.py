@@ -93,10 +93,11 @@ def all_pages(fetch, field, deadline=None, **kwargs):
     raise ValueError("Превышен лимит страниц; история неполная")
 
 
-def build_report(day, deals, transactions, balance, captured_at=None):
+def build_report(day, deals, transactions, balance, captured_at=None, *, unlinked_sales=()):
     count = 0
     sales = confirmed = expenses = Decimal("0")
     missing_sales = missing_expenses = missing_sale_dates = 0
+    sales_from_transactions = 0
     for deal in deals:
         status = enum_name(getattr(deal, "status", None))
         if status == "ROLLED_BACK":
@@ -121,6 +122,14 @@ def build_report(day, deals, transactions, balance, captured_at=None):
 
         if is_confirmed and completed == day and price is not None:
             confirmed += price
+    for transaction in unlinked_sales:
+        count += 1
+        try:
+            sales += amount(getattr(transaction, "value", None))
+        except ValueError:
+            missing_sales += 1
+        else:
+            sales_from_transactions += 1
     for transaction in transactions:
         if local_day(getattr(transaction, "created_at", None)) != day:
             continue
@@ -143,6 +152,7 @@ def build_report(day, deals, transactions, balance, captured_at=None):
         warnings.append(f"У {missing_sale_dates} сделок не передана дата покупки; они не включены в отчёт.")
     return dict(day=day.isoformat(), count=count, sales=str(sales), confirmed=str(confirmed),
                 frozen=str(frozen), pending=str(pending), expenses=str(expenses), profit=str(sales - expenses),
+                sales_from_transactions=sales_from_transactions, missing_sales=missing_sales,
                 captured_at=(captured_at or datetime.now(REPORT_TZ)).isoformat(), warnings=warnings)
 
 
@@ -158,41 +168,60 @@ def fetch_report(account, day):
              and local_day(getattr(transaction, "created_at", None)) == day]
     transaction_deals = {}
     if any(not getattr(getattr(transaction, "props", None), "deal_id", None) for transaction in sales):
-        # The transactions query can omit props.dealId. The seller's deal list
-        # exposes the reverse relationship through deal.transaction.id.
-        summaries = all_pages(account.get_deals, "deals", deadline=deadline, direction=ItemDealDirections.OUT)
+        # Some accounts get neither props.dealId nor deal.transaction.id.
+        # Limit the optional search so the transaction totals can still be displayed.
+        try:
+            summaries = all_pages(account.get_deals, "deals", deadline=min(deadline, clock.monotonic() + 20),
+                                  direction=ItemDealDirections.OUT)
+        except Exception as exc:
+            logger.info("Отчёт за %s: список сделок недоступен (%s)", day, type(exc).__name__)
+            summaries = []
         for summary in summaries:
             transaction_id = getattr(getattr(summary, "transaction", None), "id", None)
             if transaction_id:
                 transaction_deals[str(transaction_id)] = summary
         logger.info("Отчёт за %s: связей сделок с транзакциями=%s", day, len(transaction_deals))
-    deals, seen = [], set()
+    deals, unlinked_sales, seen = [], [], set()
     for transaction in sales:
         summary = transaction_deals.get(str(transaction.id))
         deal_id = (getattr(getattr(transaction, "props", None), "deal_id", None)
                    or getattr(summary, "id", None))
         if not deal_id:
-            raise ValueError(f"Не удалось связать операцию продажи {transaction.id} со сделкой через props.dealId или transaction.id")
+            unlinked_sales.append(transaction)
+            continue
         if deal_id in seen:
             continue
-        if clock.monotonic() >= deadline:
-            raise TimeoutError("Превышено время сбора отчёта")
+        seen.add(deal_id)
         detail = summary
-        if detail is None or getattr(getattr(detail, "item", None), "price", None) is None:
-            detail = account.get_deal(deal_id)
+        if enum_name(getattr(detail, "status", None)) == "ROLLED_BACK":
+            continue
+        if (detail is None or getattr(getattr(detail, "item", None), "price", None) is None) and clock.monotonic() < deadline:
+            try:
+                detail = account.get_deal(deal_id)
+            except Exception as exc:
+                logger.info("Отчёт за %s: подробности сделки %s недоступны (%s)",
+                            day, deal_id, type(exc).__name__)
+            clock.sleep(0.2)
         if detail is None or str(getattr(detail, "id", "")) != str(deal_id):
-            raise ValueError(f"Не получены подробности сделки {deal_id}")
+            unlinked_sales.append(transaction)
+            continue
+        if enum_name(getattr(detail, "status", None)) == "ROLLED_BACK":
+            continue
+        if getattr(getattr(detail, "item", None), "price", None) is None:
+            purchased = purchase_datetime(detail)
+            if purchased is None or purchased.date() == day:
+                unlinked_sales.append(transaction)
+            continue
         detail = copy(detail)
         if purchase_datetime(detail) is None:
             detail.created_at = transaction.created_at
         deals.append(detail)
-        seen.add(deal_id)
-        clock.sleep(0.2)
-    logger.info("Отчёт за %s: операций=%s, продаж=%s", day, len(transactions), len(deals))
+    logger.info("Отчёт за %s: операций=%s, связанных продаж=%s, продаж по транзакциям=%s",
+                day, len(transactions), len(deals), len(unlinked_sales))
     balance = getattr(getattr(account, "profile", None), "balance", None)
     if balance is None:
         raise ValueError("API не передал баланс профиля")
-    return build_report(day, deals, transactions, balance)
+    return build_report(day, deals, transactions, balance, unlinked_sales=unlinked_sales)
 
 
 def rub(value):
@@ -201,8 +230,16 @@ def rub(value):
 
 def format_report(report):
     day = date.fromisoformat(report["day"]).strftime("%d.%m.%Y")
+    sales = rub(report["sales"])
+    if report.get("missing_sales", 0) and report["missing_sales"] == report["count"]:
+        sales = "нет данных о суммах"
+    elif report.get("sales_from_transactions"):
+        if report["sales_from_transactions"] == report["count"]:
+            sales += " (по операциям Playerok)"
+        else:
+            sales += " (часть сумм по операциям Playerok)"
     text = (f"📊 Ежедневный отчёт Playerok за {day}\n🕒 Калининград\n\n"
-            f"Сумма сделок: {rub(report['sales'])}\n"
+            f"Сумма сделок: {sales}\n"
             f"Затраты на платное продвижение: {rub(report['expenses'])}")
     if report["warnings"]:
         text += "\n\n⚠️ " + "\n".join(report["warnings"])

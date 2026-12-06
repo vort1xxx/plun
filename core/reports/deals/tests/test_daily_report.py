@@ -73,11 +73,36 @@ class DailyTests(unittest.TestCase):
         report = ns['build_report'](date(2026, 10, 9), [sale], [], SimpleNamespace(frozen=0, pending_income=0))
         self.assertEqual(report['sales'], '100')
 
-    def test_missing_deal_id_does_not_produce_zero_report(self):
-        account = account_for([sale(did='')], {})
+    def test_no_links_in_either_api_response_uses_day_transactions(self):
+        from playerokapi.parser import transaction, item_deal
+        payload = dict(operation='SELL', status='PENDING', createdAt='2026-10-09T12:00:00Z')
+        tx = transaction(dict(payload, id='tx-1', value='280.50', fee=20))
+        promotion = transaction(dict(payload, id='promo', operation='ITEM_PREMIUM_PRIORITY',
+                                     status='CONFIRMED', value=10, fee=2))
+        refund = transaction(dict(payload, id='refund', status='ROLLED_BACK', value=700))
+        next_day = transaction(dict(payload, id='next-day', createdAt='2026-10-09T22:00:00Z', value=900))
+        summary = item_deal(dict(id='deal-1', status='SENT', direction='OUT'))
+        account = account_for([tx, tx, promotion, refund, next_day], {})
+        account.get_deals = Mock(return_value=SimpleNamespace(deals=[summary], page_info=SimpleNamespace(has_next_page=False)))
+        report = ns['fetch_report'](account, date(2026, 10, 9))
+        self.assertEqual((report['sales'], report['expenses'], report['count']), ('280.50', '12', 1))
+        self.assertIn('Сумма сделок: 280,50 ₽ (по операциям Playerok)', ns['format_report'](report))
+        account.get_deal.assert_not_called()
+
+    def test_unavailable_deal_details_uses_transaction_amount(self):
+        tx = sale()
+        tx.value = 80
+        account = account_for([tx], {})
+        account.get_deal.side_effect = TimeoutError()
+        report = ns['fetch_report'](account, date(2026, 10, 9))
+        self.assertEqual((report['sales'], report['sales_from_transactions']), ('80', 1))
+
+    def test_missing_transaction_amount_is_not_displayed_as_zero(self):
+        tx = sale(did='')
+        account = account_for([tx], {})
         account.get_deals = Mock(return_value=SimpleNamespace(deals=[], page_info=SimpleNamespace(has_next_page=False)))
-        with self.assertRaisesRegex(ValueError, 'Не удалось связать'):
-            ns['fetch_report'](account, date(2026, 10, 9))
+        report = ns['fetch_report'](account, date(2026, 10, 9))
+        self.assertIn('Сумма сделок: нет данных о суммах', ns['format_report'](report))
 
     def test_sale_without_props_is_matched_to_deal_by_transaction_id(self):
         from playerokapi.parser import transaction, item_deal
