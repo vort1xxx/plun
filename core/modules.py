@@ -16,7 +16,6 @@ from logging import getLogger
 from pathlib import Path
 from threading import Lock
 
-from __init__ import ACCENT_COLOR
 from core.handlers import (
     register_bot_event_handlers,
     register_playerok_event_handlers,

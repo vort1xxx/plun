@@ -362,6 +362,7 @@ class ScheduleTests(unittest.TestCase):
             'aiogram.fsm.state': module('aiogram.fsm.state', State=object, StatesGroup=object),
             'aiogram.types': module('aiogram.types', BufferedInputFile=Mock(), InlineKeyboardButton=SimpleNamespace, InlineKeyboardMarkup=SimpleNamespace),
             'settings': settings,
+            'tgbot': module('tgbot', callback_datas=SimpleNamespace(MenuNavigation=lambda **kw: SimpleNamespace(pack=lambda: 'menu:' + kw['to']))),
             'tgbot.helpful': module('tgbot.helpful', do_auth=AsyncMock()),
             'plbot.playerokbot': module('plbot.playerokbot', get_playerok_bot=Mock()),
         }

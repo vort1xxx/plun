@@ -3,7 +3,6 @@ import json
 from html import escape
 from io import BytesIO
 from logging import getLogger
-from threading import Thread
 from urllib.parse import urlparse
 
 from aiogram import F, Router, types
@@ -15,15 +14,9 @@ from settings import Settings as MainSettings
 from tgbot.helpful import do_auth
 from plbot.playerokbot import get_playerok_bot
 
-from ..meta import NAME, PREFIX
+from ..meta import NAME
 from ..module_logging import get_log_bytes
 from ..settings import Settings
-from ..plbot.handlers import (
-    create_holdboost_order,
-    extract_discord_invite,
-    notify_telegram,
-    wait_holdboost_result,
-)
 from .states import HoldBoostSetup
 
 router = Router()
@@ -75,7 +68,6 @@ def _keyboard():
             text=f"✅ Авто-выполнение сделки: {'вкл' if auto_done else 'выкл'}",
             callback_data="holdboost:autodone",
         )],
-        [InlineKeyboardButton(text="⚡ Ручная выдача бустов (/boost)", callback_data="holdboost:manual")],
         [InlineKeyboardButton(text="🔑 API-ключ", callback_data="holdboost:api_key")],
         [InlineKeyboardButton(text="🗄 Архив (сохранение/выгрузка/журнал)", callback_data="holdboost:service")],
     ])
@@ -157,14 +149,6 @@ async def menu(message: types.Message, state: FSMContext):
     if not _authorized(message.from_user.id):
         return await do_auth(message, state)
     await _show(message)
-
-
-@router.message(Command("holdboost_import"))
-async def import_command(message: types.Message, state: FSMContext):
-    if not _authorized(message.from_user.id):
-        return await do_auth(message, state)
-    await state.set_state(HoldBoostSetup.import_config)
-    await message.answer("Пришлите JSON-конфиг HoldBoost, ранее выгруженный из бота.")
 
 
 @router.callback_query(F.data == "holdboost:menu")
@@ -394,98 +378,6 @@ async def api_key_entered(message: types.Message, state: FSMContext):
         chat_id=message.chat.id,
         text="✅ API-ключ обновлён и сохранён. Значение скрыто.",
         reply_markup=_keyboard(),
-    )
-
-
-@router.callback_query(F.data == "holdboost:manual")
-async def manual_boost_prompt(callback: types.CallbackQuery, state: FSMContext):
-    if not _authorized(callback.from_user.id):
-        return await callback.answer("Сначала авторизуйтесь в боте.", show_alert=True)
-    await callback.answer()
-    await state.set_state(HoldBoostSetup.manual_invite)
-    await callback.message.answer(
-        "⚡ <b>Ручная выдача бустов</b>\n\n"
-        "Пришлите ссылку на Discord-сервер (discord.gg/...), на который поставить бусты.",
-        parse_mode="HTML",
-        reply_markup=_set_keyboard(),
-    )
-
-
-@router.message(HoldBoostSetup.manual_invite, F.text)
-async def manual_invite_entered(message: types.Message, state: FSMContext):
-    if not _authorized(message.from_user.id):
-        await state.clear()
-        return await message.answer("Сначала авторизуйтесь в боте.")
-    invite = extract_discord_invite(message.text.strip())
-    if not invite:
-        return await message.answer(
-            "Не вижу Discord-ссылку. Пришлите ссылку вида discord.gg/... или /holdboost для выхода."
-        )
-    await state.update_data(manual_invite=invite)
-    await state.set_state(HoldBoostSetup.manual_amount)
-    await message.answer(
-        f"Сервер: <code>{escape(invite)}</code>\nСколько бустов поставить? Введите положительное целое число:",
-        parse_mode="HTML",
-    )
-
-
-@router.message(HoldBoostSetup.manual_amount, F.text)
-async def manual_amount_entered(message: types.Message, state: FSMContext):
-    if not _authorized(message.from_user.id):
-        await state.clear()
-        return await message.answer("Сначала авторизуйтесь в боте.")
-    try:
-        amount = int(message.text.strip())
-        if not 1 <= amount <= 1000:
-            raise ValueError
-    except ValueError:
-        return await message.answer("Введите целое число от 1 до 1000.")
-    data = await state.get_data()
-    invite = data.get("manual_invite", "")
-    await state.clear()
-    if not invite:
-        return await message.answer("Ссылка потерялась, начните заново: /boost.")
-    logger.info("Ручная выдача HoldBoost запущена: invite=%s amount=%s (пользователь Telegram %s)", invite, amount, message.from_user.id)
-    await message.bot.send_message(
-        chat_id=message.chat.id,
-        text=f"⚙️ Создаю заказ HoldBoost: {amount} бустов → {invite}\nО результате напишу здесь.",
-        reply_markup=_keyboard(),
-    )
-    Thread(target=_manual_boost_worker, args=(invite, amount), daemon=True).start()
-
-
-def _manual_boost_worker(invite: str, amount: int) -> None:
-    """Ручная выдача вне сделки: создание заказа HoldBoost и уведомление админов в Telegram."""
-    try:
-        response = create_holdboost_order(invite, int(amount))
-        if not response.get("success"):
-            raise RuntimeError(json.dumps(response, ensure_ascii=False)[:400])
-        order = response["data"]
-        order_id = order["id"]
-        logger.info("Ручной заказ HoldBoost создан: order=%s amount=%s", order_id, amount)
-        notify_telegram(f"⚡ Ручная выдача: заказ {order_id} создан ({amount} бустов). Ожидаю результат…")
-        result = wait_holdboost_result(order_id)
-        done = int(result.get("boosts_done") or 0)
-        if result.get("status") == "COMPLETED" and done >= amount:
-            notify_telegram(f"✅ Ручная выдача завершена: {done}/{amount} бустов → {invite}")
-            logger.info("Ручная выдача завершена: order=%s done=%s/%s", order_id, done, amount)
-        else:
-            raise RuntimeError(f"Заказ не выполнен полностью: {json.dumps(result, ensure_ascii=False)[:400]}")
-    except Exception as exc:
-        logger.exception("Ручная выдача HoldBoost не удалась: invite=%s amount=%s", invite, amount)
-        notify_telegram(f"⚠️ Ручная выдача не удалась ({amount} бустов → {invite}):\n{str(exc)[:400]}")
-
-
-@router.message(Command("boost"))
-async def boost_command(message: types.Message, state: FSMContext):
-    if not _authorized(message.from_user.id):
-        return await do_auth(message, state)
-    await state.set_state(HoldBoostSetup.manual_invite)
-    await message.answer(
-        "⚡ <b>Ручная выдача бустов</b>\n\n"
-        "Пришлите ссылку на Discord-сервер (discord.gg/...), на который поставить бусты.",
-        parse_mode="HTML",
-        reply_markup=_set_keyboard(),
     )
 
 

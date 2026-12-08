@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 from playerokapi.enums import TransactionStatuses, TransactionOperations, TransactionProviderIds

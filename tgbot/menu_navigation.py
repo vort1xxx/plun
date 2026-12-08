@@ -15,6 +15,10 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 logger = logging.getLogger("universal.telegram.navigation")
 _navigation = ContextVar("menu_navigation", default=None)
+REMOVED_COMMANDS = frozenset({
+    "modulesmenu", "bumpgroups", "reports", "profit", "profitreport", "deals",
+    "deals_data", "deals_report", "boost", "holdboost_import",
+})
 
 
 @dataclass
@@ -43,6 +47,10 @@ class MenuNavigation(BaseMiddleware, BaseRequestMiddleware):
         message = event.message if isinstance(event, CallbackQuery) else event
         if not message or not getattr(message, "chat", None):
             return await handler(event, data)
+        if not isinstance(event, CallbackQuery):
+            command = (getattr(message, "text", None) or "").split(maxsplit=1)
+            if command and command[0].startswith("/") and command[0][1:].split("@", 1)[0].lower() in REMOVED_COMMANDS:
+                return None
         key = (message.chat.id, getattr(message, "message_thread_id", None))
         async with self.locks.setdefault(key, asyncio.Lock()):
             state = data.get("state")
@@ -161,6 +169,18 @@ class MenuNavigation(BaseMiddleware, BaseRequestMiddleware):
             if current.state:
                 await current.state.update_data(accent_message_id=result.message_id)
         return result
+
+
+async def new_main_menu(state, bot):
+    current = _navigation.get()
+    if current is None:
+        await state.update_data(accent_message_id=None)
+        return
+    if current.message_id:
+        await current.owner.discard(bot, current.key[0], current.message_id)
+    current.owner.menus.pop(current.key, None)
+    current.message_id = None
+    await state.update_data(accent_message_id=None)
 
 
 async def update_menu_after_work(message, text, reply_markup):

@@ -15,7 +15,6 @@ from playerokapi.types import (
     MyItem,
     ItemProfile,
     ItemDeal, 
-    ChatMessage,
     Chat
 )
 

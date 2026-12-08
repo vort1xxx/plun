@@ -5,7 +5,7 @@ import traceback
 from colorama import Fore, init as init_colorama
 from logging import getLogger
 
-from __init__ import ACCENT_COLOR, VERSION
+from __init__ import VERSION
 from core.utils import (
     set_title, 
     setup_logger, 

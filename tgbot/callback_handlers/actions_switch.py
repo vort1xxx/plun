@@ -11,7 +11,6 @@ from settings import Settings as sett
 
 from .. import templates as templ
 from .. import callback_datas as calls
-from .. import states as states
 from ..helpful import throw_float_message
 from ..callback_handlers.page import (
     callback_message_page,

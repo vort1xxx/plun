@@ -16,7 +16,8 @@ from utils import normalize_custom_api_url
 
 from . import router as main_router
 from . import templates as templ
-from .menu_navigation import MenuNavigation
+from .handlers.commands import router as commands_router
+from .menu_navigation import MenuNavigation, REMOVED_COMMANDS
 
 
 logger = logging.getLogger("universal.telegram")
@@ -66,6 +67,8 @@ class TelegramBot:
         self.dp.message.outer_middleware(navigation)
         self.dp.callback_query.outer_middleware(navigation)
         self.bot.session.middleware(navigation)
+        # /start must work even while a module is waiting for text or a file.
+        self.dp.include_router(commands_router)
         from core.reports import get_routers
         self.dp.include_routers(*get_routers())
         from core.autobump_groups import get_router as get_bumpgroups_router
@@ -83,7 +86,6 @@ class TelegramBot:
         try:
             main_menu_commands = [
                 BotCommand(command="start", description="🏠 Главное меню"),
-                BotCommand(command="modulesmenu", description="🧩 Настройки установленных модулей"),
                 BotCommand(command="restart", description="🔄️ Перезагрузить")
             ]
             await self.bot.set_my_commands(main_menu_commands)
@@ -133,6 +135,11 @@ class TelegramBot:
         await self._set_description()
 
         await call_bot_event("ON_TELEGRAM_BOT_INIT", [self])
+        try:
+            commands = await self.bot.get_my_commands()
+            await self.bot.set_my_commands([command for command in commands if command.command not in REMOVED_COMMANDS])
+        except Exception:
+            logger.exception("Не удалось обновить список команд Telegram")
         
         self.me = await self.bot.get_me()
         logger.info("")

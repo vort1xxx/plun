@@ -171,7 +171,7 @@ async def deals_command(message: types.Message, state: FSMContext):
         if background_sync:
             return await progress.edit_text(
                 "⏳ Playerok отвечает дольше обычного. История продолжает загружаться в фоне; "
-                "повторите /deals через минуту."
+                "откройте «История сделок» через минуту.", reply_markup=history_keyboard()
             )
         return await progress.edit_text("Не найдено сделок с временем создания.", reply_markup=history_keyboard())
 

@@ -1,7 +1,7 @@
 import textwrap
 import pytz
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from playerokapi.types import MyItem, ItemPriorityStatus
 from playerokapi.enums import ItemStatuses, PriorityTypes

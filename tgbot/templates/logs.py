@@ -1,6 +1,5 @@
 import textwrap
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
-from datetime import datetime
 
 from settings import Settings as sett
 

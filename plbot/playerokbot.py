@@ -8,6 +8,7 @@ from threading import Thread, RLock
 import textwrap
 import shutil
 import copy
+from html import escape
 from colorama import Fore
 
 from playerokapi.account import Account
@@ -64,6 +65,7 @@ from .msg_types import (
     msg_deal,
     msg_chat
 )
+from .notification_filter import BuyerNotificationFilter
 
 
 logger = getLogger("universal.playerok")
@@ -94,6 +96,9 @@ class PlayerokBot:
         self.saved_items = data.get("saved_items")
         self.cached_orders = data.get("cached_orders")
         self.bumped_items = data.get("bumped_items")
+        self.notification_filter = BuyerNotificationFilter(
+            data.get("notification_state"), lambda state: data.set("notification_state", state)
+        )
 
         self.item_positions: dict[str, dict] = {}
         self.recreated_items: set[str] = set()
@@ -1078,35 +1083,25 @@ class PlayerokBot:
             return
 
         is_support_chat = event.chat.id in (self.account.system_chat_id, self.account.support_chat_id)
-        if (
-            self.config["playerok"]["notifications"]["enabled"]
-            and (self.config["playerok"]["notifications"]["events"]["new_user_message"] 
-            or self.config["playerok"]["notifications"]["events"]["new_system_message"])
-        ):
-            if (
-                self.config["playerok"]["notifications"]["events"]["new_user_message"] 
-                and not is_support_chat
-            ) or (
-                self.config["playerok"]["notifications"]["events"]["new_system_message"] 
-                and is_support_chat
-            ): 
-                text = event.message.text or ""
-                
-                if event.message.images:
-                    imgs = []
-                    for i, file in enumerate(event.message.images, start=1):
-                        imgs.append(f'<a href="{file.url}">*Изображение {i}*</a>')
-                    text = ", ".join(imgs) + ((" " + text) if text else "")
-
-                text = text or f"<i>Без сообщения</i>"
-                
-                self.log_to_tg(
-                    log_text(
-                        f'💬 Новое сообщение в <a href="https://playerok.com/chats/{event.chat.id}">чате</a>', 
-                        f"<b>{event.message.user.username}:</b> <blockquote>{text.strip()}</blockquote>"
-                    ),
-                    log_new_mess_kb(event.chat.id)
-                )
+        suppress_notification = not is_support_chat and await self.notification_filter.should_suppress(
+            event, self.account, self.cached_orders
+        )
+        notifications = self.config["playerok"]["notifications"]
+        event_name = "new_system_message" if is_support_chat else "new_user_message"
+        if notifications["enabled"] and notifications["events"][event_name] and not suppress_notification:
+            text = escape(event.message.text or "")
+            if event.message.images:
+                images = [f'<a href="{escape(file.url, quote=True)}">*Изображение {i}*</a>'
+                          for i, file in enumerate(event.message.images, start=1)]
+                text = ", ".join(images) + ((" " + text) if text else "")
+            text = text or "<i>Без сообщения</i>"
+            self.log_to_tg(
+                log_text(
+                    f'💬 Новое сообщение в <a href="https://playerok.com/chats/{event.chat.id}">чате</a>',
+                    f"<b>{escape(event.message.user.username or '')}:</b> <blockquote>{text.strip()}</blockquote>"
+                ),
+                log_new_mess_kb(event.chat.id)
+            )
 
         if (
             not is_support_chat
@@ -1115,7 +1110,8 @@ class PlayerokBot:
             if event.message.user.id not in self.initialized_users:
                 self.initialized_users.append(event.message.user.id)
             
-            elif event.message.text.lower() in ("!продавец", "!seller"):
+            command_text = event.message.text.lower()
+            if command_text in ("!продавец", "!seller"):
                 asyncio.run_coroutine_threadsafe(
                     get_telegram_bot().call_seller(event.message.user.username, event.chat.id), 
                     get_telegram_bot_loop()
@@ -1126,9 +1122,10 @@ class PlayerokBot:
                     chat=msg_chat(event.chat)
                 ))
             
-            elif event.message.text.lower() in [key.lower() for key in self.custom_commands.keys()]:
+            elif (command := next((key for key in self.custom_commands
+                                   if key.lower() == command_text), None)) is not None:
                 msg = self._format_msg_text(
-                    "\n".join(self.custom_commands[event.message.text]),
+                    "\n".join(self.custom_commands[command]),
                     account=msg_account(self.account.profile),
                     user=msg_user_from_chat(event.chat),
                     chat=msg_chat(event.chat)
@@ -1228,7 +1225,10 @@ class PlayerokBot:
             "status": event.deal.status.name,
             "date": datetime.now(pytz.timezone("Europe/Moscow")).isoformat(),
             "item_id": event.deal.item.id,
-            "item_name": event.deal.item.name
+            "item_name": event.deal.item.name,
+            "chat_id": event.chat.id,
+            "buyer_id": event.deal.user.id,
+            "purchased_at": event.deal.created_at,
         }
         
         self.log_new_deal(event.deal)

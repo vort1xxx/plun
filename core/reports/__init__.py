@@ -22,20 +22,10 @@ def register():
 
 async def on_telegram_init(telegram):
     import logging
-    from aiogram.types import BotCommand
     from .profit.scheduler import start as start_profit
     from .deals.daily_scheduler import start as start_deals
     try:
-        commands = await telegram.bot.get_my_commands()
-        existing = {command.command for command in commands}
-        for name, title in (('reports', 'Отчёты и история продаж'), ('profit', 'Продажи за период'),
-                            ('profitreport', 'Настройки отчётов по продажам'), ('deals', 'История сделок'),
-                            ('deals_data', 'Сохранение и выгрузка истории'), ('deals_report', 'Отчёт за вчера')):
-            if name not in existing:
-                commands.append(BotCommand(command=name, description=title))
-        await telegram.bot.set_my_commands(commands)
-    except Exception:
-        logging.getLogger('reports').exception('Не удалось зарегистрировать команды отчётов')
-    finally:
         await start_profit(telegram)
-        start_deals()
+    except Exception:
+        logging.getLogger('reports').exception('Не удалось запустить планировщик отчётов по продажам')
+    start_deals()

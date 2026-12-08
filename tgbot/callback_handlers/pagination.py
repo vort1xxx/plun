@@ -6,8 +6,7 @@ from aiogram.fsm.context import FSMContext
 
 import asyncio
 
-from settings import Settings as sett
-from playerokapi.enums import MessageTemplateTypes, SortDirections, ReviewStatuses
+from playerokapi.enums import MessageTemplateTypes, SortDirections
 
 from .. import templates as templ
 from .. import callback_datas as calls

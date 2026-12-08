@@ -30,7 +30,12 @@ BUMPED_ITEMS = DataFile(
     path="bot_data/bumped_items.json",
     default={}
 )
-DATA = [INITIALIZED_USERS, SAVED_ITEMS, CACHED_ORDERS, BUMPED_ITEMS]
+NOTIFICATION_STATE = DataFile(
+    name="notification_state",
+    path="bot_data/notification_state.json",
+    default={}
+)
+DATA = [INITIALIZED_USERS, SAVED_ITEMS, CACHED_ORDERS, BUMPED_ITEMS, NOTIFICATION_STATE]
 
 
 def get_json(path: str, default: dict | list) -> dict:

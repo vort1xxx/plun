@@ -14,7 +14,7 @@ from settings import Settings as MainSettings
 from tgbot.helpful import do_auth
 from plbot.playerokbot import get_playerok_bot
 
-from ..meta import NAME, PREFIX
+from ..meta import NAME
 from ..module_logging import get_log_bytes
 from ..settings import Settings
 

@@ -362,9 +362,7 @@ class ScheduleTests(unittest.TestCase):
             lifecycle.register()
             lifecycle.register()
         configure.assert_called_once()
-        self.assertEqual(handler.call_count, 2)
-        handler.assert_any_call('ON_PLAYEROK_BOT_INIT', lifecycle.on_playerok_init)
-        handler.assert_any_call('ON_TELEGRAM_BOT_INIT', lifecycle.on_telegram_init)
+        handler.assert_called_once_with('ON_PLAYEROK_BOT_INIT', lifecycle.on_playerok_init)
 
     def test_first_premium_or_paid_offer_used_without_price_limit(self):
         self.account.get_item_priority_statuses.return_value = [SimpleNamespace(id='paid', type=Priority.DEFAULT, price=100), SimpleNamespace(id='cheap', type=Priority.PREMIUM, price=2)]

@@ -47,8 +47,6 @@ async def on_telegram_bot_init(telegram_bot):
         changed = False
         for command, description in (
             (NAME, "Настройки HoldBoost"),
-            ("boost", "Ручная выдача бустов HoldBoost"),
-            ("holdboost_import", "Загрузить конфиг HoldBoost"),
         ):
             if command not in existing:
                 commands.append(BotCommand(command=command, description=description))

@@ -2,12 +2,12 @@ from aiogram import types, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 
-from __init__ import VERSION
 from settings import Settings as sett
 from core.utils import restart
 
 from .. import templates as templ
 from ..helpful import throw_float_message, do_auth
+from ..menu_navigation import new_main_menu
 
 
 router = Router()
@@ -20,7 +20,7 @@ async def handler_start(message: types.Message, state: FSMContext):
     config = sett.get("config")
     if message.from_user.id not in config["telegram"]["bot"]["signed_users"]:
         return await do_auth(message, state)
-    
+    await new_main_menu(state, message.bot)
     await throw_float_message(
         state=state,
         message=message,

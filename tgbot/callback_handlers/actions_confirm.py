@@ -7,7 +7,6 @@ from settings import Settings as sett
 
 from .. import templates as templ
 from .. import callback_datas as calls
-from .. import states as states
 from ..helpful import throw_float_message, require_state_item
 from .navigation import *
 

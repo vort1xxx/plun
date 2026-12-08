@@ -8,5 +8,3 @@ class HoldBoostSetup(StatesGroup):
     preset_id = State()
     msg_text = State()
     import_config = State()
-    manual_invite = State()
-    manual_amount = State()

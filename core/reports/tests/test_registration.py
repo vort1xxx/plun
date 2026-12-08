@@ -16,7 +16,7 @@ def functions():
 
 
 class RegistrationTests(unittest.IsolatedAsyncioTestCase):
-    async def test_commands_keep_existing_and_schedulers_start(self):
+    async def test_schedulers_start_without_registering_removed_commands(self):
         profit, deals = AsyncMock(), Mock()
         bot = NS(get_my_commands=AsyncMock(return_value=[NS(command='start'), NS(command='profit')]),
                  set_my_commands=AsyncMock())
@@ -25,16 +25,14 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
                    'report_test.deals.daily_scheduler': NS(start=deals)}
         with patch.dict('sys.modules', modules):
             await functions()['on_telegram_init'](NS(bot=bot))
-        names = [cmd.command for cmd in bot.set_my_commands.call_args.args[0]]
-        self.assertIn('start', names)
-        self.assertIn('reports', names)
-        self.assertEqual(names.count('profit'), 1)
+        bot.get_my_commands.assert_not_awaited()
+        bot.set_my_commands.assert_not_awaited()
         profit.assert_awaited_once()
         deals.assert_called_once()
 
-    async def test_command_registration_failure_still_starts_schedulers(self):
-        profit, deals = AsyncMock(), Mock()
-        bot = NS(get_my_commands=AsyncMock(side_effect=RuntimeError('offline')))
+    async def test_profit_scheduler_failure_still_starts_daily_scheduler(self):
+        profit, deals = AsyncMock(side_effect=RuntimeError('offline')), Mock()
+        bot = NS()
         modules = {'aiogram.types': NS(BotCommand=Mock()),
                    'report_test.profit.scheduler': NS(start=profit),
                    'report_test.deals.daily_scheduler': NS(start=deals)}

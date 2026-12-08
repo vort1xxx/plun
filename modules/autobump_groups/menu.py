@@ -16,6 +16,7 @@ from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboar
 
 from settings import Settings as MainSettings
 from tgbot.helpful import do_auth
+from tgbot import callback_datas as calls
 from plbot.playerokbot import get_playerok_bot
 
 from .logic import LOCAL_TZ, next_check, parse_window, parse_period, period_label
@@ -77,20 +78,15 @@ def find_group(config, gid):
 
 async def show_main(message, note=""):
     config = get_config()
-    text = ("⬆️ <b>Автоподнятие по группам</b>\n\n"
-            f"Работа: <b>{'включена' if config['enabled'] else 'выключена'}</b>\n"
-            f"Групп: {len(config['groups'])}; товаров: {sum(len(g['items']) for g in config['groups'])}\n"
-            "У каждой группы своё окно проверки, частота проверок и порог позиции. Время — Калининград (UTC+2).")
-    text += "\n\nСостояние: " + escape(runtime_status(get_playerok_bot()))
-    if builtin_enabled():
-        text += "\n\n⚠️ Встроенное автоподнятие бота включено. Этот модуль приостановлен: отключите встроенное поднятие в настройках бота."
+    text = ("⬆️ <b>Группы поднятия</b>\n\n"
+            f"{'Включены' if config['enabled'] else 'Выключены'} · групп: {len(config['groups'])}")
     if note:
         text += "\n\n" + escape(note)
     await message.answer(text, parse_mode="HTML", reply_markup=kb([
         b("⏸ Выключить" if config["enabled"] else "▶️ Включить", "toggle"),
-        b("➕ Создать группу", "create"), b("📂 Мои группы", "groups:0"),
-        b("💾 Сохранить", "save"), b("📤 Выгрузить конфиг", "export"),
-        b("📥 Загрузить конфиг", "import"), b("🧾 Скачать журнал", "logs"),
+        b("➕ Создать", "create"), b("📂 Мои группы", "groups:0"),
+        b("⚙️ Настройки", "settings"),
+        [InlineKeyboardButton(text="🏠 Главное меню", callback_data=calls.MenuNavigation(to="default").pack())],
     ]))
 
 
@@ -99,27 +95,58 @@ async def show_group(message, gid, note=""):
     if group is None:
         return await show_main(message, "Группа уже удалена.")
     text = (f"📂 <b>{escape(group['name'])}</b>\n\n"
-            f"Работа группы: {'включена' if group['enabled'] else 'на паузе'}\n"
-            f"Время проверки: <b>{group['window_start']} — {group['window_end']}</b> ежедневно (Калининград, UTC+2)\n"
-            f"Проверять каждые: <b>{period_label(group['check_interval_seconds'])}</b>\n"
-            f"Поднимать, если позиция <b>больше {group['position']}</b>\n"
-            f"Товаров: {len(group['items'])}\n\n"
-            "Поднятие выбирает первый PREMIUM или платный статус, как встроенный бот, и оплачивает его с баланса Playerok. "
-            "Автоматические проверки выполняются внутри окна. Если позиция равна порогу или меньше, товар не поднимается. "
-            "Кнопка «Поднять товары» запускает платное поднятие всех опубликованных товаров группы сразу, без проверки времени и позиции.")
+            f"{'Включена' if group['enabled'] else 'На паузе'} · товаров: {len(group['items'])}")
     if note:
         text += "\n\n" + escape(note)
     await message.answer(text, parse_mode="HTML", reply_markup=kb([
-        b("⏸ Пауза группы" if group["enabled"] else "▶️ Включить группу", "gt:" + gid),
-        b("➕ Привязать товары по ссылкам", "add:" + gid),
-        b("📦 Товары и статус", f"items:{gid}:0"),
-        b("✏️ Название группы", f"edit:{gid}:name"),
-        b("🕒 Время проверки", f"edit:{gid}:window"),
+        b("⏸ Пауза" if group["enabled"] else "▶️ Включить", "gt:" + gid),
+        b("➕ Привязать товары", "add:" + gid),
+        b("⬆️ Поднять товары", "raise:" + gid),
+        b("⚙️ Настройки", "settings:" + gid), b("⬅️ Назад", "groups:0"),
+    ]))
+
+
+async def show_group_settings(message, gid, note=""):
+    group = find_group(get_config(), gid)
+    if group is None:
+        return await show_main(message, "Группа уже удалена.")
+    text = (f"⚙️ <b>{escape(group['name'])}</b>\n\n"
+            f"Время: {group['window_start']}–{group['window_end']} (Калининград)\n"
+            f"Частота проверок: {period_label(group['check_interval_seconds'])}\n"
+            f"Поднимать при позиции больше {group['position']}")
+    if note:
+        text += "\n\n" + escape(note)
+    await message.answer(text, parse_mode="HTML", reply_markup=kb([
+        b("✏️ Название", f"edit:{gid}:name"), b("🕒 Время", f"edit:{gid}:window"),
         b("🔄 Частота проверок", f"edit:{gid}:check_interval_seconds"),
         b("📍 Порог позиции", f"edit:{gid}:position"),
-        b("⬆️ Поднять товары", "raise:" + gid),
-        b("🗑 Удалить группу", "delete:" + gid), b("↩️ Группы", "groups:0"),
+        b("📦 Товары и статус", f"items:{gid}:0"),
+        b("🗑 Удалить группу", "delete:" + gid), b("⬅️ Назад", "group:" + gid),
     ]))
+
+
+@router.callback_query(F.data == "bg:settings")
+async def settings_menu(callback: types.CallbackQuery, state: FSMContext):
+    if not await auth_callback(callback):
+        return
+    await state.clear()
+    text = "⚙️ <b>Настройки групп поднятия</b>\n\n" + escape(runtime_status(get_playerok_bot()))
+    if builtin_enabled():
+        text += "\nОтключите обычное автоподнятие, чтобы запустить группы."
+    await callback.message.answer(text, parse_mode="HTML", reply_markup=kb([
+        b("💾 Сохранить", "save"), b("📤 Выгрузить конфиг", "export"),
+        b("📥 Загрузить конфиг", "import"), b("🧾 Скачать журнал", "logs"),
+        [InlineKeyboardButton(text="⚙️ Обычное поднятие", callback_data=calls.MenuNavigation(to="bump").pack())],
+        b("⬅️ Назад", "menu"),
+    ]))
+
+
+@router.callback_query(F.data.startswith("bg:settings:"))
+async def group_settings(callback: types.CallbackQuery, state: FSMContext):
+    if not await auth_callback(callback):
+        return
+    await state.clear()
+    await show_group_settings(callback.message, callback.data.rsplit(":", 1)[1])
 
 
 @router.callback_query(F.data.startswith("bg:raise:"))
@@ -259,7 +286,7 @@ async def edit_prompt(callback: types.CallbackQuery, state: FSMContext):
     await state.clear()
     await state.update_data(gid=gid, field=field)
     await state.set_state(Setup.edit)
-    await show_prompt(callback.message, prompts[field], "group:" + gid)
+    await show_prompt(callback.message, prompts[field], "settings:" + gid)
 
 
 @router.message(Setup.edit, F.text)
@@ -295,7 +322,7 @@ async def edit_value(message: types.Message, state: FSMContext):
     except (ValueError, KeyError) as exc:
         return await show_prompt(message, str(exc) if str(exc) and "invalid literal" not in str(exc) else "Введите целое число.", "group:" + data["gid"] if data.get("gid") else "menu")
     await state.clear()
-    await show_group(message, data["gid"], "Настройка сохранена.")
+    await show_group_settings(message, data["gid"], "Настройка сохранена.")
 
 
 async def resolve_item(link):
