@@ -69,8 +69,6 @@ class TelegramBot:
         self.bot.session.middleware(navigation)
         # /start must work even while a module is waiting for text or a file.
         self.dp.include_router(commands_router)
-        from core.reports import get_routers
-        self.dp.include_routers(*get_routers())
         from core.autobump_groups import get_router as get_bumpgroups_router
         self.dp.include_router(get_bumpgroups_router())
         from core.modules_menu import get_router as get_modules_menu_router

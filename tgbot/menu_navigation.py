@@ -44,6 +44,9 @@ class MenuNavigation(BaseMiddleware, BaseRequestMiddleware):
         return await self.handle_request(handler, event, data)
 
     async def handle_update(self, handler, event, data):
+        if isinstance(event, CallbackQuery) and (event.data or "").startswith(("reports:", "profitreport:", "dealsreport:")):
+            await event.answer("Отчёты отключены. Откройте главное меню: /start.")
+            return None
         message = event.message if isinstance(event, CallbackQuery) else event
         if not message or not getattr(message, "chat", None):
             return await handler(event, data)

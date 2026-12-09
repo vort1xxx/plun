@@ -109,8 +109,6 @@ if __name__ == "__main__":
         set_title(f"Playerok Universal v{VERSION}")
         
         configure_config()
-        from core.reports import register as register_reports
-        register_reports()
         from core.autobump_groups import register as register_bumpgroups
         register_bumpgroups()
 

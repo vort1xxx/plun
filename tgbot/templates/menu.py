@@ -36,8 +36,7 @@ def menu_kb():
         InlineKeyboardButton(text="🔔 Уведомления", callback_data=calls.MenuNavigation(to="notifications").pack()),
         ],
         [InlineKeyboardButton(text="━━━  УПРАВЛЕНИЕ  ━━━", callback_data="null_answer")],
-        [InlineKeyboardButton(text="⬆️ Группы поднятия", callback_data="bg:menu"),
-         InlineKeyboardButton(text="📊 Отчёты", callback_data="reports:menu")],
+        [InlineKeyboardButton(text="⬆️ Группы поднятия", callback_data="bg:menu")],
         [InlineKeyboardButton(text="━━━  СИСТЕМА  ━━━", callback_data="null_answer")],
         [
         InlineKeyboardButton(text="🗒️ Логи", callback_data=calls.MenuNavigation(to="logs").pack()),
