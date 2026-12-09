@@ -104,7 +104,6 @@ async def callback_delete_module_confirm(callback: CallbackQuery, state: FSMCont
     )
 
 
-
 @router.callback_query(F.data == "destroy")
 async def callback_destroy(callback: CallbackQuery):
     await callback.message.delete()
@@ -1580,8 +1579,3 @@ async def callback_sel_reviews_filter_category(callback: CallbackQuery, state: F
         reply_markup=templ.reviews_filter_categories_kb(cats),
         callback=callback
     )
-
-
-@router.callback_query(F.data == "install_update")
-async def callback_install_update(callback: CallbackQuery, state: FSMContext):
-    await callback.answer("Обновление выполняется вручную на сервере.", show_alert=True)

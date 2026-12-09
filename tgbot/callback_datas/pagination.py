@@ -107,9 +107,6 @@ class SelMessageTemplatePagination(CallbackData, prefix="smtpag"):
     type: int
     page: int
 
-class ReleasesPagination(CallbackData, prefix="relpag"):
-    page: int
-
 
 class PageEnter(CallbackData, prefix="pgent"):
     to: str

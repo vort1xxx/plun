@@ -24,6 +24,7 @@ artifacts/
 temp/
 modules_off/
 modules_clients/
+modules_removed/
 .codex/
 .agents/
 .idea/

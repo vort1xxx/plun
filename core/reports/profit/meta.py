@@ -1,2 +1,0 @@
-NAME = 'profitreport'
-PREFIX = "[Reports]"

@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent
 PROTECTED = {
     ".git", ".deploy", ".ssh", ".codex", ".agents", ".aws", ".venv", "venv",
     "bot_settings", "bot_data", "module_settings", "module_data", "logs",
-    "__pycache__", "artifacts", "temp", "modules_off", "modules_clients",
+    "__pycache__", "artifacts", "temp", "modules_off", "modules_clients", "modules_removed",
 }
 
 
@@ -130,7 +130,7 @@ def healthy(seconds=30):
 
 def target_path(root, name):
     path = PurePosixPath(name)
-    if path.is_absolute() or ".." in path.parts or "\\" in name or not path.parts:
+    if path.is_absolute() or ".." in path.parts or "\\" in name or ":" in name or not path.parts:
         raise ValueError(f"Недопустимый путь в обновлении: {name}")
     target = root
     for index, part in enumerate(path.parts):
@@ -142,6 +142,45 @@ def target_path(root, name):
     if target.exists() and not target.is_file():
         raise ValueError(f"Вместо файла обнаружен каталог: {name}")
     return target
+
+
+def retired_files(stage, files):
+    names = read_json(stage / "obsolete_files.json", [])
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        raise ValueError("obsolete_files.json должен содержать список путей к удалённым файлам")
+    for name in names:
+        target_path(stage, name)
+        if protected(name) or name in files or PurePosixPath(name).as_posix() != name:
+            raise ValueError(f"Недопустимый путь для удаления: {name}")
+    return set(names)
+
+
+def bytecode_files(root, name):
+    target = target_path(root, name)
+    cache = target.parent / "__pycache__"
+    if target.suffix != ".py" or cache.is_symlink() or not cache.is_dir():
+        return []
+    return [entry for entry in cache.iterdir()
+            if entry.name.startswith(target.stem + ".") and entry.suffix == ".pyc"
+            and entry.is_file() and not entry.is_symlink()]
+
+
+def remove_code_file(root, name):
+    target = target_path(root, name)
+    parents = {target.parent}
+    for compiled in bytecode_files(root, name):
+        compiled.unlink()
+        parents.add(compiled.parent)
+    target.unlink(missing_ok=True)
+    for parent in sorted(parents, key=lambda path: len(path.parts), reverse=True):
+        while parent != root:
+            try:
+                parent.rmdir()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                break
+            parent = parent.parent
 
 
 def unpack(archive, stage):
@@ -277,13 +316,17 @@ def update(root, automatic=False):
             stage = Path(temporary) / "code"
             stage.mkdir()
             commit, files = fetch_source(config, state, stage)
-            if previous.get("commit") == commit:
+            retired = {name for name in retired_files(stage, files)
+                       if target_path(root, name).exists() or bytecode_files(root, name)}
+            # The first run may still use the old deploy.py. Finish its cleanup
+            # on the next timer tick even if this commit is already installed.
+            if previous.get("commit") == commit and not retired:
                 print(f"Уже установлена версия {commit[:12]}.")
                 return
             if automatic and read_json(state / "failed.json", {}).get("commit") == commit:
                 print(f"Версия {commit[:12]} ранее завершилась ошибкой; ожидаю следующий commit.")
                 return
-            managed = sorted(set(files) | {name for name in previous.get("files", []) if not protected(name)})
+            managed = sorted(set(files) | retired | {name for name in previous.get("files", []) if not protected(name)})
             for name in managed:
                 target_path(root, name)
             candidate = Path(temporary) / "venv"
@@ -299,7 +342,7 @@ def update(root, automatic=False):
                 for name in files:
                     replace_file(stage / name, target_path(root, name))
                 for name in set(managed) - set(files):
-                    target_path(root, name).unlink(missing_ok=True)
+                    remove_code_file(root, name)
                 if has_environment:
                     os.replace(root / "venv", Path(transaction["backup"]) / "venv")
                     os.replace(candidate, root / "venv")

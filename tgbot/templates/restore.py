@@ -102,11 +102,3 @@ def restore_kb():
     ]
     kb = InlineKeyboardMarkup(inline_keyboard=rows)
     return kb
-
-
-def restore_float_text(placeholder: str):
-    txt = textwrap.dedent(f"""
-        <b>♻️ Авто-восстановление</b>
-        \n{placeholder}
-    """)
-    return txt

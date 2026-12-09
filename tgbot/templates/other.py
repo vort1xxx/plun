@@ -32,11 +32,3 @@ def other_kb():
     ]
     kb = InlineKeyboardMarkup(inline_keyboard=rows)
     return kb
-
-
-def other_float_text(placeholder: str):
-    txt = textwrap.dedent(f"""
-        <b>🔧 Прочее</b>
-        \n{placeholder}
-    """)
-    return txt

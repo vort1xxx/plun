@@ -127,11 +127,11 @@ class MenuTests(unittest.TestCase):
     def test_all_current_module_commands_resolve(self):
         for folder, name, commands, expected in (
             ('kosell_module', 'kosellrent', ['kosellrent'], 'kosellrent'),
-            ('holdboost_module', 'holdboost', ['holdboost_import', 'holdboost'], 'holdboost'),
-            ('autobump_groups', 'bumpgroups', ['bumpgroups'], 'bumpgroups'),
+            ('holdboost_module', 'holdboost', ['holdboost'], 'holdboost'),
+            ('steamauto_module', 'steamauto', ['steamauto'], 'steamauto'),
+            ('ai_replies_module', 'aireplies', ['aireplies'], 'aireplies'),
             ('twofa_module', 'twofa', ['twofa'], 'twofa'),
-            ('playerok_profit_report_module', 'profitreport', ['profit', 'profitreport'], 'profitreport'),
-            ('playerok_deals_report_module', 'dealsreport', ['deals', 'deals_data', 'deals_report'], 'deals_data')):
+        ):
             mod, _ = self.add(name=name, commands=commands, folder=folder)
             self.assertEqual(self.catalog.settings_command(mod), expected)
 

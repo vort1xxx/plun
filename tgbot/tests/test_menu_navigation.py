@@ -292,20 +292,19 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
     async def test_bumpgroup_prompts_and_errors_reuse_active_menu(self):
         await self.screen()
         original_id = self.state.data["accent_message_id"]
-        for folder in ("core", "modules"):
-            path = Path(__file__).parents[2] / folder / "autobump_groups/menu.py"
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-            functions = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                         and node.name in {"b", "kb", "show_prompt"}]
-            namespace = {"InlineKeyboardButton": InlineKeyboardButton, "InlineKeyboardMarkup": InlineKeyboardMarkup}
-            exec(compile(ast.Module(body=functions, type_ignores=[]), str(path), "exec"), namespace)
-            async def answer(text, **kwargs):
-                return await self.call(SendMessage(chat_id=1, text=text, **kwargs))
-            async def handler(event, data):
-                self.state.data.clear()
-                await namespace["show_prompt"](SimpleNamespace(answer=answer), "Введите время", "group:example")
-                await namespace["show_prompt"](SimpleNamespace(answer=answer), "Неверное время", "group:example")
-            await self.nav.handle_update(handler, message(), {"state": self.state})
+        path = Path(__file__).parents[2] / "core/autobump_groups/menu.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        functions = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                     and node.name in {"b", "kb", "show_prompt"}]
+        namespace = {"InlineKeyboardButton": InlineKeyboardButton, "InlineKeyboardMarkup": InlineKeyboardMarkup}
+        exec(compile(ast.Module(body=functions, type_ignores=[]), str(path), "exec"), namespace)
+        async def answer(text, **kwargs):
+            return await self.call(SendMessage(chat_id=1, text=text, **kwargs))
+        async def handler(event, data):
+            self.state.data.clear()
+            await namespace["show_prompt"](SimpleNamespace(answer=answer), "Введите время", "group:example")
+            await namespace["show_prompt"](SimpleNamespace(answer=answer), "Неверное время", "group:example")
+        await self.nav.handle_update(handler, message(), {"state": self.state})
         self.assertEqual(sum(isinstance(req, SendMessage) for req in self.requests), 1)
         self.assertEqual(self.state.data["accent_message_id"], original_id)
         for request in self.requests[1:]:
@@ -315,47 +314,27 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
     async def test_group_menus_expose_actions_and_move_options_into_settings(self):
         group = dict(id="group", name="Test", enabled=True, items=[], window_start="18:00",
                      window_end="20:00", position=5, check_interval_seconds=30)
-        for folder in ("core", "modules"):
-            path = Path(__file__).parents[2] / folder / "autobump_groups/menu.py"
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-            functions = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                         and node.name in {"b", "kb", "find_group", "show_main", "show_group", "show_group_settings"}]
-            namespace = {"InlineKeyboardButton": InlineKeyboardButton, "InlineKeyboardMarkup": InlineKeyboardMarkup,
-                         "get_config": lambda: {"enabled": True, "groups": [group]}, "escape": str,
-                         "period_label": str, "calls": SimpleNamespace(MenuNavigation=lambda **kw:
-                             SimpleNamespace(pack=lambda: "home"))}
-            exec(compile(ast.Module(body=functions, type_ignores=[]), str(path), "exec"), namespace)
-            source = SimpleNamespace(answer=AsyncMock())
-            def actions():
-                return {button.callback_data for row in source.answer.call_args.kwargs["reply_markup"].inline_keyboard for button in row}
-            await namespace["show_main"](source)
-            self.assertEqual(actions(), {"bg:toggle", "bg:create", "bg:groups:0", "bg:settings", "home"})
-            await namespace["show_group"](source, "group")
-            self.assertEqual(actions(), {"bg:gt:group", "bg:add:group", "bg:raise:group", "bg:settings:group", "bg:groups:0"})
-            self.assertNotIn("Частота", source.answer.call_args.args[0])
-            await namespace["show_group_settings"](source, "group")
-            self.assertIn("bg:edit:group:window", actions())
-            self.assertIn("bg:edit:group:position", actions())
-            self.assertIn("bg:group:group", actions())
-
-    async def test_background_report_does_not_overwrite_menu_opened_later(self):
-        progress = SimpleNamespace(message_id=1, edit_text=AsyncMock())
-        key = (1, None)
-        self.nav.menus[key] = progress
-        self.nav.locks[key] = asyncio.Lock()
-        current = navigation.Navigation(key, 1, progress, self.state, asyncio.current_task(), owner=self.nav)
-        token = navigation._navigation.set(current)
-        try:
-            self.nav.menus[key] = message(1, bot=True)
-            result = await navigation.update_menu_after_work(progress, 'report', KEYBOARD)
-            self.assertIsNone(result)
-            progress.edit_text.assert_not_awaited()
-            self.nav.menus[key] = progress
-            progress.edit_text.return_value = message(1, bot=True)
-            await navigation.update_menu_after_work(progress, 'report', KEYBOARD)
-            progress.edit_text.assert_awaited_once()
-        finally:
-            navigation._navigation.reset(token)
+        path = Path(__file__).parents[2] / "core/autobump_groups/menu.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        functions = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                     and node.name in {"b", "kb", "find_group", "show_main", "show_group", "show_group_settings"}]
+        namespace = {"InlineKeyboardButton": InlineKeyboardButton, "InlineKeyboardMarkup": InlineKeyboardMarkup,
+                     "get_config": lambda: {"enabled": True, "groups": [group]}, "escape": str,
+                     "period_label": str, "calls": SimpleNamespace(MenuNavigation=lambda **kw:
+                         SimpleNamespace(pack=lambda: "home"))}
+        exec(compile(ast.Module(body=functions, type_ignores=[]), str(path), "exec"), namespace)
+        source = SimpleNamespace(answer=AsyncMock())
+        def actions():
+            return {button.callback_data for row in source.answer.call_args.kwargs["reply_markup"].inline_keyboard for button in row}
+        await namespace["show_main"](source)
+        self.assertEqual(actions(), {"bg:toggle", "bg:create", "bg:groups:0", "bg:settings", "home"})
+        await namespace["show_group"](source, "group")
+        self.assertEqual(actions(), {"bg:gt:group", "bg:add:group", "bg:raise:group", "bg:settings:group", "bg:groups:0"})
+        self.assertNotIn("Частота", source.answer.call_args.args[0])
+        await namespace["show_group_settings"](source, "group")
+        self.assertIn("bg:edit:group:window", actions())
+        self.assertIn("bg:edit:group:position", actions())
+        self.assertIn("bg:group:group", actions())
 
 
 if __name__ == "__main__":

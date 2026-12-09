@@ -6,7 +6,6 @@ from .profile import *
 from .notifications import *
 from .logs import *
 from .configs import *
-from .updates import *
 from .signed_users import *
 
 from .stats_day import *
@@ -74,5 +73,3 @@ from .transaction import *
 from .reviews import *
 from .reviews_filter import *
 from .review import *
-from .releases import *
-from .release import *

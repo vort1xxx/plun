@@ -11,7 +11,7 @@ import requests
 from urllib.parse import urlparse, unquote, quote
 from logging import getLogger
 from colorama import Fore
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from collections import Counter
 
 from playerokapi.account import Account
@@ -150,24 +150,6 @@ def get_bump_next_time(config: dict, last_time_iso: str, now: datetime | None = 
             return None
         cursor = switch
     return None
-
-
-def get_tg_log_chats():
-    config = sett.get("config")
-    chat_id = config["playerok"]["notifications"]["chat_id"]
-
-    if not chat_id:
-        return config["telegram"]["bot"]["signed_users"]
-    else:
-        return [chat_id]
-
-
-def github_str_to_dt(date_str: str) -> datetime:
-    return datetime.fromisoformat(
-        date_str.replace("Z", "+00:00")
-    ).replace(tzinfo=timezone.utc).astimezone(
-        pytz.timezone("Europe/Moscow")
-    )
 
 
 def is_cookies_valid(cookie_str: str) -> bool:
@@ -333,40 +315,6 @@ def is_custom_api_url_working(cust_api_url: str) -> bool:
         return False
 
 
-def is_tg_bot_exists() -> bool:
-    try:
-        config = sett.get("config")
-        token = config["telegram"]["api"]["token"]
-        proxy = config["telegram"]["api"]["proxy"]
-        custom_api_url = config["telegram"]["api"]["custom_api_url"]
-
-        if custom_api_url:
-            custom_api_url = normalize_custom_api_url(custom_api_url)
-
-        tg_bot_api_url = (
-            custom_api_url
-            if custom_api_url
-            else "https://api.telegram.org"
-        )
-
-        if proxy:
-            proxies = {
-                "http": f"http://{proxy}",
-                "https": f"http://{proxy}",
-            }
-        else:
-            proxies = None
-
-        response = requests.get(
-            f"{tg_bot_api_url}/bot{token}/getMe",
-            proxies=proxies,
-            timeout=30
-        )
-        
-        data = response.json()
-        return data.get("ok", False) is True and data.get("result", {}).get("is_bot", False) is True
-    except Exception:
-        return False
     
 
 def is_password_valid(password: str) -> bool:
@@ -671,7 +619,6 @@ def rebind_item(old_id: str, new: dict) -> int:
                 )
 
     return changed
-
 
 
 def configure_config():

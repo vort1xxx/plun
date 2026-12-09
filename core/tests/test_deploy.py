@@ -75,6 +75,68 @@ class DeploymentTests(unittest.TestCase):
         deploy.update(self.root, automatic=True)
         self.commands.assert_not_called()
 
+    def test_retired_sources_and_bytecode_are_removed_without_old_manifest(self):
+        (self.state / "current.json").unlink()
+        names = ["core/reports/menu.py", "modules/autobump_groups/menu.py"]
+        self.source["obsolete_files.json"] = json.dumps(names)
+        for name in names:
+            self.write(name, "obsolete = True\n")
+            self.write(str(Path(name).parent / "__pycache__/menu.cpython-312.pyc"), "cached bytecode")
+        self.write("modules/autobump_groups/module_settings/config.json", "group settings")
+        self.write("modules/autobump_groups/module_data/state.json", "paid attempts")
+        self.write("bot_data/reports/daily_reports.json", "saved history")
+        self.write("modules/custom_module/handler.py", "custom = True\n")
+        deploy.update(self.root, automatic=True)
+        self.assertFalse((self.root / "core/reports").exists())
+        self.assertFalse((self.root / "modules/autobump_groups/menu.py").exists())
+        self.assertFalse((self.root / "modules/autobump_groups/__pycache__").exists())
+        for name, value in {
+            "modules/autobump_groups/module_settings/config.json": "group settings",
+            "modules/autobump_groups/module_data/state.json": "paid attempts",
+            "bot_data/reports/daily_reports.json": "saved history",
+            "modules/custom_module/handler.py": "custom = True\n",
+        }.items():
+            self.assertEqual((self.root / name).read_text(), value)
+        self.assert_data_preserved()
+        backups = list((self.state / "backups").glob("*/code/core/reports/menu.py"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_text(), "obsolete = True\n")
+
+    def test_cleanup_finishes_after_old_updater_installed_same_commit(self):
+        names = ["legacy.py", "core/reports/menu.py"]
+        self.source["obsolete_files.json"] = json.dumps(names)
+        # Older updaters can leave untracked code or bytecode after installation.
+        self.write("legacy.py", "obsolete = True\n")
+        self.write("core/reports/__pycache__/menu.cpython-312.pyc", "cached bytecode")
+        deploy.write_json(self.state / "current.json", dict(commit=self.commit, files=sorted(self.source)))
+        deploy.update(self.root, automatic=True)
+        self.assertFalse((self.root / "legacy.py").exists())
+        self.assertFalse((self.root / "core/reports").exists())
+        self.commands.assert_any_call("systemctl", "stop", deploy.SERVICE)
+        self.commands.reset_mock()
+        deploy.update(self.root, automatic=True)
+        self.commands.assert_not_called()
+
+    def test_failed_cleanup_update_restores_retired_code(self):
+        self.write("core/reports/menu.py", "old = True\n")
+        self.source["obsolete_files.json"] = json.dumps(["core/reports/menu.py"])
+        self.check_health.side_effect = ValueError("failed start")
+        with self.assertRaisesRegex(ValueError, "failed start"):
+            deploy.update(self.root, automatic=True)
+        self.assertEqual((self.root / "core/reports/menu.py").read_text(), "old = True\n")
+        self.assertEqual(deploy.read_json(self.state / "current.json")["commit"], "old")
+        self.assert_data_preserved()
+
+    def test_invalid_cleanup_manifest_is_rejected_before_service_stop(self):
+        for value in ({"files": []}, [None], ["../escape.py"], ["C:/outside.py"], ["bot.py"],
+                      ["bot_settings/config.json"], ["modules/shop/module_data/orders.json"]):
+            with self.subTest(value=value):
+                self.source["obsolete_files.json"] = json.dumps(value)
+                with self.assertRaises(ValueError):
+                    deploy.update(self.root)
+                self.commands.assert_not_called()
+                self.assert_data_preserved()
+
     def test_failed_start_restores_code_and_skips_failed_commit(self):
         self.check_health.side_effect = ValueError("failed start")
         with self.assertRaisesRegex(ValueError, "failed start"):

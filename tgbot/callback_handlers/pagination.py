@@ -798,38 +798,6 @@ async def callback_reviews_pagination(callback: CallbackQuery, callback_data: ca
     await render_reviews(callback.message, state, callback_data.page, callback, upd=callback_data.upd)
 
 
-async def render_releases(message: Message, state: FSMContext, page: int, callback: CallbackQuery = None):
-    from updater import get_cached_releases
-
-    await state.update_data(rel_last_page=page)
-
-    try:
-        releases = await asyncio.to_thread(get_cached_releases)
-    except Exception as e:
-        await throw_float_message(
-            state=state,
-            message=message,
-            text=templ.releases_float_text(e),
-            reply_markup=templ.back_kb(calls.MenuNavigation(to="updates").pack()),
-            callback=callback
-        )
-        return
-
-    await throw_float_message(
-        state=state,
-        message=message,
-        text=templ.releases_text(releases),
-        reply_markup=templ.releases_kb(releases, page),
-        callback=callback
-    )
-
-
-@router.callback_query(calls.ReleasesPagination.filter())
-async def callback_releases_pagination(callback: CallbackQuery, callback_data: calls.ReleasesPagination, state: FSMContext):
-    await state.set_state(None)
-    await render_releases(callback.message, state, callback_data.page, callback)
-
-
 PAGES = {
     "signed_users": (render_signed_users, templ.signed_users_float_text),
     "restore_included": (render_restore_included, templ.restore_included_float_text),
@@ -858,7 +826,6 @@ PAGES = {
     "items": (render_items, templ.items_float_text),
     "transactions": (render_transactions, templ.transactions_float_text),
     "reviews": (render_reviews, templ.reviews_float_text),
-    "releases": (render_releases, templ.releases_float_text)
 }
 
 

@@ -3,8 +3,6 @@ import sys
 
 from aiogram.filters import Command
 
-SETTINGS_COMMANDS = {'playerok_deals_report_module': 'deals_data'}
-
 
 def routers_for(module):
     seen = set()
@@ -33,7 +31,7 @@ def settings_command(module):
     commands = {command for command, _ in entries}
     imported = sys.modules.get('modules.' + module._dir_name)
     explicit = getattr(imported, 'MODULE_SETTINGS_COMMAND', None)
-    preferred = explicit or SETTINGS_COMMANDS.get(module._dir_name) or module.meta.name
+    preferred = explicit or module.meta.name
     if preferred in commands:
         return preferred
     # Avoid invoking arbitrary operational commands (imports, purchases, etc.).

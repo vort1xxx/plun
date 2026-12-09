@@ -23,7 +23,7 @@ def builtin_enabled():
 def runtime_status(plbot, now=None):
     config = get_config()
     if not config['enabled']:
-        return "Поднятие по группам выключено в меню /bumpgroups."
+        return "Поднятие по группам выключено в настройках."
     if not ACTIVE.is_set():
         return "Ожидание запуска планировщика групп."
     if builtin_enabled():
@@ -212,21 +212,3 @@ def start(plbot):
                     time.sleep(1)
         _thread = Thread(target=run, daemon=True, name="bumpgroups")
         _thread.start()
-
-
-async def on_enabled(module):
-    ACTIVE.set()
-    from plbot.playerokbot import get_playerok_bot
-    bot = get_playerok_bot()
-    if bot is not None:
-        start(bot)
-
-
-async def on_bot_init(plbot):
-    start(plbot)
-
-
-async def on_disabled(module):
-    ACTIVE.clear()
-
-
