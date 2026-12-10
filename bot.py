@@ -131,6 +131,7 @@ if __name__ == "__main__":
             f"\n\n{Fore.WHITE}Пожалуйста, попробуйте найти свою проблему в нашей статье, в которой собраны все самые частые ошибки.",
             f"\nСтатья: {Fore.LIGHTWHITE_EX}https://telegra.ph/FunPay-Universal--chastye-oshibki-i-ih-resheniya-08-26 {Fore.WHITE}(CTRL + Клик ЛКМ)\n\n"
         )
+        raise SystemExit(1)
     except KeyboardInterrupt:
         print(
             f"\n\n{Fore.YELLOW}Работа бота остановлена "

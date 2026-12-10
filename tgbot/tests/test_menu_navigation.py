@@ -206,6 +206,30 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(self.screen(), self.screen())
         self.assertEqual([type(req) for req in self.requests], [SendMessage, EditMessageText])
 
+    async def test_busy_chat_acknowledges_callbacks_without_queuing_actions(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+        executed = []
+
+        async def slow_action(event, data):
+            started.set()
+            await release.wait()
+            executed.append(event.id)
+
+        event = CallbackQuery(id="active", from_user=message().from_user, chat_instance="chat",
+                              message=message(7, bot=True), data="bg:raise:123")
+        first = asyncio.create_task(self.nav.handle_update(slow_action, event, {"state": self.state}))
+        try:
+            await started.wait()
+            repeat = event.model_copy(update={"id": "repeat"})
+            with patch.object(CallbackQuery, "answer", new_callable=AsyncMock) as answer:
+                await asyncio.wait_for(self.nav.handle_update(slow_action, repeat, {"state": self.state}), 1)
+                answer.assert_awaited_once()
+        finally:
+            release.set()
+            await first
+        self.assertEqual(executed, ["active"])
+
     async def test_reply_to_notification_does_not_replace_active_menu(self):
         active = await self.screen()
         async def handler(event, data):

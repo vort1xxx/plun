@@ -2,6 +2,7 @@ from __future__ import annotations
 from colorama import Fore
 from aiogram import Bot, Dispatcher
 from aiogram.client.telegram import TelegramAPIServer
+from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
 from aiogram.types import BotCommand, InlineKeyboardMarkup
 from aiogram.client.session.aiohttp import AiohttpSession
 
@@ -21,6 +22,8 @@ from .menu_navigation import MenuNavigation, REMOVED_COMMANDS
 
 
 logger = logging.getLogger("universal.telegram")
+CONNECT_TIMEOUT = 15
+MAX_RECONNECT_DELAY = 30
 
 
 def get_telegram_bot() -> TelegramBot | None:
@@ -41,7 +44,7 @@ class TelegramBot:
 
     def __init__(self):
         logging.getLogger("aiogram.event").setLevel(logging.ERROR)
-        logging.getLogger("aiogram.dispatcher").setLevel(logging.WARNING)
+        logging.getLogger("aiogram.dispatcher").setLevel(logging.INFO)
         
         config = sett.get("config")
         self.token = config["telegram"]["api"]["token"]
@@ -86,7 +89,7 @@ class TelegramBot:
                 BotCommand(command="restart", description="🔄️ Перезагрузить")
             ]
             await self.bot.set_my_commands(main_menu_commands)
-        except:
+        except TelegramAPIError:
             pass
 
     async def _set_short_description(self):
@@ -96,7 +99,7 @@ class TelegramBot:
                 
             """)
             await self.bot.set_my_short_description(short_description=short_description)
-        except:
+        except TelegramAPIError:
             pass
 
     async def _set_description(self):
@@ -121,65 +124,80 @@ class TelegramBot:
                 
             """)
             await self.bot.set_my_description(description=description)
-        except:
+        except TelegramAPIError:
             pass
+
+    async def _configure_telegram(self, from_tg):
+        try:
+            if from_tg:
+                await self.notify_bot_restarted()
+            await self._set_main_menu()
+            await self._set_short_description()
+            await self._set_description()
+
+            await call_bot_event("ON_TELEGRAM_BOT_INIT", [self])
+            commands = await self.bot.get_my_commands()
+            allowed = [command for command in commands if command.command not in REMOVED_COMMANDS]
+            if allowed != commands:
+                await self.bot.set_my_commands(allowed)
+        except TelegramAPIError as exc:
+            logger.warning("Не удалось завершить настройку меню Telegram: %s", type(exc).__name__)
+        except Exception:
+            logger.exception("Ошибка настройки меню Telegram после подключения")
+
+    async def _connect(self):
+        delay = 1
+        while True:
+            try:
+                async with asyncio.timeout(CONNECT_TIMEOUT):
+                    self.me = await self.bot.me()
+                    await self.bot.delete_webhook(drop_pending_updates=False)
+                return
+            except (TelegramAPIError, TimeoutError, OSError) as exc:
+                wait = max(delay, exc.retry_after) if isinstance(exc, TelegramRetryAfter) else delay
+                logger.warning("Не удалось подключиться к Telegram (%s). Повтор через %s с.", type(exc).__name__, wait)
+                await asyncio.sleep(wait)
+                delay = min(delay * 2, MAX_RECONNECT_DELAY)
 
     async def run_bot(self, from_tg=False):
         self.loop = asyncio.get_running_loop()
-
-        await self._set_main_menu()
-        await self._set_short_description()
-        await self._set_description()
-
-        await call_bot_event("ON_TELEGRAM_BOT_INIT", [self])
+        configuration = None
         try:
-            commands = await self.bot.get_my_commands()
-            await self.bot.set_my_commands([command for command in commands if command.command not in REMOVED_COMMANDS])
-        except Exception:
-            logger.exception("Не удалось обновить список команд Telegram")
-        
-        self.me = await self.bot.get_me()
-        logger.info("")
-        logger.info(f"{Fore.LIGHTBLUE_EX}Telegram бот {Fore.LIGHTWHITE_EX}@{self.me.username} {Fore.LIGHTBLUE_EX}запущен и активен")
-        
-        if self.proxy:
-            if "@" in self.proxy:
-                user, password = self.proxy.split("@")[0].split(":")
-                ip, port = self.proxy.split("@")[1].split(":")
-            else:
-                user, password = None, None
-                ip, port = self.proxy.split(":")
-            
-            ip = ".".join([("*" * len(nums)) if i >= 3 else nums for i, nums in enumerate(ip.split("."), start=1)])
-            port = f"{port[:3]}**"
-            user = f"{user[:3]}*****" if user else "-"
-            password = f"{password[:3]}*****" if password else "-"
-
-            logger.info("")
-            logger.info(f"{Fore.LIGHTBLUE_EX}───────────────────────────────────────")
-            logger.info(f"{Fore.LIGHTBLUE_EX}Информация о прокси:")
-            logger.info(f" · IP: {Fore.LIGHTWHITE_EX}{ip}:{port}")
-            logger.info(f" · Юзер: {Fore.LIGHTWHITE_EX}{user}")
-            logger.info(f" · Пароль: {Fore.LIGHTWHITE_EX}{password}")
-            logger.info(f"{Fore.LIGHTBLUE_EX}───────────────────────────────────────")
-
-        if from_tg:
-            await self.notify_bot_restarted()
-
-        while True:
-            await self.bot.delete_webhook(drop_pending_updates=True)
-            try: await self.dp.start_polling(self.bot, skip_updates=True, handle_signals=False)
-            except: pass
+            await self._connect()
+            logger.info("Telegram бот @%s подключён. Начинаю приём обновлений.", self.me.username)
+            configuration = asyncio.create_task(self._configure_telegram(from_tg))
+            delay = 1
+            while True:
+                try:
+                    await self.dp.start_polling(self.bot, handle_signals=False, close_bot_session=False)
+                    return
+                except Exception as exc:
+                    wait = max(delay, exc.retry_after) if isinstance(exc, TelegramRetryAfter) else delay
+                    if isinstance(exc, (TelegramAPIError, TimeoutError, OSError)):
+                        logger.warning("Приём обновлений Telegram прервался (%s). Повтор через %s с.", type(exc).__name__, wait)
+                    else:
+                        logger.exception("Ошибка приёма обновлений Telegram. Повтор через %s с.", wait)
+                    await asyncio.sleep(wait)
+                    delay = min(delay * 2, MAX_RECONNECT_DELAY)
+        finally:
+            if configuration is not None:
+                if not configuration.done():
+                    configuration.cancel()
+                await asyncio.gather(configuration, return_exceptions=True)
+            await self.bot.session.close()
 
     async def notify_bot_restarted(self):
         config = sett.get("config")
         for user_id in config["telegram"]["bot"]["signed_users"]:
-            await self.bot.send_message(
-                chat_id=user_id, 
-                text="✅ Бот был <b>успешно перезагружен</b>",
-                reply_markup=templ.destroy_kb(),
-                parse_mode="HTML"
-            )
+            try:
+                await self.bot.send_message(
+                    chat_id=user_id,
+                    text="✅ Бот был <b>успешно перезагружен</b>",
+                    reply_markup=templ.destroy_kb(),
+                    parse_mode="HTML"
+                )
+            except TelegramAPIError as exc:
+                logger.warning("Не удалось отправить уведомление о перезапуске: %s", type(exc).__name__)
 
     async def call_seller(self, username: str, chat_id: int | str):
         config = sett.get("config")

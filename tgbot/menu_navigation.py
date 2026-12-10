@@ -61,7 +61,11 @@ class MenuNavigation(BaseMiddleware, BaseRequestMiddleware):
                 return None
         key = (message.chat.id, getattr(message, "message_thread_id", None))
         started = monotonic()
-        async with self.locks.setdefault(key, asyncio.Lock()):
+        lock = self.locks.setdefault(key, asyncio.Lock())
+        if isinstance(event, CallbackQuery) and lock.locked():
+            await self.answer_safely(event, "Предыдущее действие ещё выполняется. Нажмите снова через несколько секунд.")
+            return None
+        async with lock:
             acquired = monotonic()
             state = data.get("state")
             stored = await state.get_data() if state else {}
