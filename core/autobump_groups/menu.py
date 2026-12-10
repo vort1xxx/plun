@@ -4,6 +4,7 @@ from hashlib import sha256
 from html import escape
 from io import BytesIO
 import json
+import logging
 import time
 from uuid import uuid4
 from urllib.parse import urlparse
@@ -16,6 +17,7 @@ from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboar
 
 from settings import Settings as MainSettings
 from tgbot.helpful import do_auth
+from tgbot.menu_navigation import render_after_background_work
 from tgbot import callback_datas as calls
 from plbot.playerokbot import get_playerok_bot
 
@@ -24,7 +26,8 @@ from .storage import LOCK, get_config, get_state, save_config, save_state
 from .worker import builtin_enabled, runtime_status, raise_group
 
 router = Router()
-_manual_running = set()
+logger = logging.getLogger("bumpgroups")
+_manual_running = {}
 
 
 class Setup(StatesGroup):
@@ -159,22 +162,32 @@ async def manual_raise(callback: types.CallbackQuery, state: FSMContext):
     bot = get_playerok_bot()
     if bot is None or getattr(bot, 'account', None) is None:
         return await show_prompt(callback.message, "Playerok-бот ещё не запущен.", "group:" + gid)
-    _manual_running.add(gid)
+    _manual_running[gid] = None
     try:
         await state.clear()
-        await show_prompt(callback.message, "⬆️ Поднимаю товары группы…", "group:" + gid)
+        progress = await show_prompt(callback.message, "⬆️ Поднимаю товары группы…", "group:" + gid)
+        _manual_running[gid] = asyncio.create_task(finish_manual_raise(progress, bot.account, gid))
+    except BaseException:
+        _manual_running.pop(gid, None)
+        raise
+
+
+async def finish_manual_raise(progress, account, gid):
+    try:
         try:
-            totals = await asyncio.to_thread(raise_group, bot.account, gid)
+            totals = await asyncio.to_thread(raise_group, account, gid)
         except Exception as exc:
-            return await show_group(callback.message, gid, "Не удалось запустить поднятие: " + (str(exc) if isinstance(exc, ValueError) else type(exc).__name__))
-        await show_group(callback.message, gid,
-            f"✅ Поднято: {totals['raised']}\n"
-            f"Пропущено: {totals['skipped']}\n"
-            f"Ошибок: {totals['errors']}\n"
-            f"Требуют проверки списания: {totals['uncertain']}"
-        )
+            note = "Не удалось запустить поднятие: " + (str(exc) if isinstance(exc, ValueError) else type(exc).__name__)
+        else:
+            note = (f"✅ Поднято: {totals['raised']}\n"
+                    f"Пропущено: {totals['skipped']}\n"
+                    f"Ошибок: {totals['errors']}\n"
+                    f"Требуют проверки списания: {totals['uncertain']}")
+        await render_after_background_work(progress, lambda message: show_group(message, gid, note), note)
+    except Exception:
+        logger.exception("Не удалось показать результат поднятия группы %s", gid)
     finally:
-        _manual_running.discard(gid)
+        _manual_running.pop(gid, None)
 
 
 @router.message(Command("bumpgroups"))

@@ -400,6 +400,8 @@ class ScheduleTests(unittest.TestCase):
             value = ModuleType(name)
             value.__dict__.update(values)
             return value
+        async def finish_in_current_menu(progress, render, note):
+            return await render(progress)
         overrides = {
             PACKAGE + '.worker': worker,
             'aiogram': module('aiogram', F=Filter(), Router=Router, types=SimpleNamespace(Message=object, CallbackQuery=object)),
@@ -410,6 +412,7 @@ class ScheduleTests(unittest.TestCase):
             'settings': settings,
             'tgbot': module('tgbot', callback_datas=SimpleNamespace(MenuNavigation=lambda **kw: SimpleNamespace(pack=lambda: 'menu:' + kw['to']))),
             'tgbot.helpful': module('tgbot.helpful', do_auth=AsyncMock()),
+            'tgbot.menu_navigation': module('tgbot.menu_navigation', render_after_background_work=finish_in_current_menu),
             'plbot.playerokbot': module('plbot.playerokbot', get_playerok_bot=Mock()),
         }
         with patch.dict(sys.modules, overrides):
@@ -459,9 +462,14 @@ class ScheduleTests(unittest.TestCase):
 
             callback.data = f'bg:raise:{self.group["id"]}'
             callback.message.answer.reset_mock()
+            callback.message.answer.return_value = callback.message
             totals = dict(raised=1, skipped=0, errors=0, uncertain=0)
+            async def start_and_finish_raise():
+                await menu.manual_raise(callback, state)
+                self.assertEqual(callback.message.answer.await_count, 1)
+                await menu._manual_running[self.group['id']]
             with patch.object(menu, 'raise_group', return_value=totals):
-                asyncio.run(menu.manual_raise(callback, state))
+                asyncio.run(start_and_finish_raise())
             self.assertEqual(callback.message.answer.await_count, 2)
             self.assertIn('Поднято: 1', callback.message.answer.call_args.args[0])
             self.assertTrue(all('reply_markup' in call.kwargs for call in callback.message.answer.call_args_list))

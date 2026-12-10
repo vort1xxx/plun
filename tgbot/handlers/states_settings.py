@@ -1,3 +1,4 @@
+import asyncio
 import os
 import traceback
 from html import escape
@@ -119,7 +120,7 @@ async def handler_waiting_for_pl_proxy(message: types.Message, state: FSMContext
             raise Exception("❌ Слишком короткое значение")
         if not is_proxy_valid(proxy):
             raise Exception("❌ Неверный формат прокси. Правильный формат: user:pass@ip:port или ip:port")
-        if not is_proxy_working(proxy):
+        if not await asyncio.to_thread(is_proxy_working, proxy):
             raise Exception("❌ Указанный вами прокси не работает. Нет подключения к playerok.com")
 
         config = sett.get("config")
@@ -152,7 +153,7 @@ async def handler_waiting_for_tg_proxy(message: types.Message, state: FSMContext
             raise Exception("❌ Слишком короткое значение")
         if not is_proxy_valid(proxy):
             raise Exception("❌ Неверный формат прокси. Правильный формат: user:pass@ip:port или ip:port")
-        if not is_proxy_working(proxy, "https://api.telegram.org/"):
+        if not await asyncio.to_thread(is_proxy_working, proxy, "https://api.telegram.org/"):
             raise Exception("❌ Указанный вами прокси не работает. Нет подключения к api.telegram.org")
 
         config = sett.get("config")
@@ -183,7 +184,7 @@ async def handler_waiting_for_tg_custom_api_url(message: types.Message, state: F
 
         if not is_url_valid(cust_api_url):
             raise Exception("❌ Неверный формат URL. Пример: https://tg-proxy.ваш-поддомен.workers.dev")
-        if not is_custom_api_url_working(cust_api_url):
+        if not await asyncio.to_thread(is_custom_api_url_working, cust_api_url):
             raise Exception("❌ По указанному URL Telegram API не отвечает. Убедитесь, что прокси развёрнут и работает")
 
         config = sett.get("config")

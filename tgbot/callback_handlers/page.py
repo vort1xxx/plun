@@ -1,3 +1,5 @@
+import asyncio
+from html import escape
 from aiogram import Router
 from aiogram.types import CallbackQuery
 from aiogram.fsm.context import FSMContext
@@ -112,6 +114,8 @@ async def callback_module_page(callback: CallbackQuery, callback_data: calls.Mod
 
 @router.callback_query(calls.ChatPage.filter())
 async def callback_chat_page(callback: CallbackQuery, callback_data: calls.ChatPage, state: FSMContext):
+    last_page = 0
+    chat = None
     try:
         await state.set_state(None)
         await throw_float_message(state, callback.message, "⌛️")
@@ -128,11 +132,12 @@ async def callback_chat_page(callback: CallbackQuery, callback_data: calls.ChatP
         from plbot.playerokbot import get_playerok_bot as plbot
         acc = plbot().account
         
-        chat = acc.get_chat(chat_id)
-        msg_lst = acc.get_chat_messages(chat.id, count=12) or []
-        msgs = [msg for msg in msg_lst.messages if msg][::-1]
+        chat = await asyncio.to_thread(acc.get_chat, chat_id)
+        msg_lst = await asyncio.to_thread(acc.get_chat_messages, chat.id, count=12)
+        msgs = [msg for msg in getattr(msg_lst, "messages", None) or [] if msg][::-1]
         
-        chat.last_message = msgs[-1]
+        if msgs:
+            chat.last_message = msgs[-1]
         if _chat:
             chats[chats.index(_chat)] = chat
 
@@ -148,7 +153,7 @@ async def callback_chat_page(callback: CallbackQuery, callback_data: calls.ChatP
         await throw_float_message(
             state=state,
             message=callback.message,
-            text=templ.chat_float_text(e),
+            text=templ.chat_float_text(chat, escape(str(e))),
             reply_markup=templ.back_kb(calls.ChatsPagination(page=last_page).pack()),
             callback=callback
         )
@@ -156,6 +161,7 @@ async def callback_chat_page(callback: CallbackQuery, callback_data: calls.ChatP
 
 @router.callback_query(calls.DealPage.filter())
 async def callback_deal_page(callback: CallbackQuery, callback_data: calls.DealPage, state: FSMContext):
+    last_page = 0
     try:
         await state.set_state(None)
         await throw_float_message(state, callback.message, "⌛️")
@@ -172,7 +178,7 @@ async def callback_deal_page(callback: CallbackQuery, callback_data: calls.DealP
         from plbot.playerokbot import get_playerok_bot as plbot
         acc = plbot().account
         
-        deal = acc.get_deal(deal_id)
+        deal = await asyncio.to_thread(acc.get_deal, deal_id)
         if _deal:
             deals[deals.index(_deal)] = deal
 
@@ -196,6 +202,7 @@ async def callback_deal_page(callback: CallbackQuery, callback_data: calls.DealP
 
 @router.callback_query(calls.ItemPage.filter())
 async def callback_item_page(callback: CallbackQuery, callback_data: calls.ItemPage, state: FSMContext):
+    last_page = 0
     try:
         await state.set_state(None)
         await throw_float_message(state, callback.message, "⌛️")
@@ -212,7 +219,7 @@ async def callback_item_page(callback: CallbackQuery, callback_data: calls.ItemP
         from plbot.playerokbot import get_playerok_bot as plbot
         acc = plbot().account
         
-        item = acc.get_item(item_id)
+        item = await asyncio.to_thread(acc.get_item, item_id)
         if _item:
             items[items.index(_item)] = item
 
@@ -236,6 +243,7 @@ async def callback_item_page(callback: CallbackQuery, callback_data: calls.ItemP
 
 @router.callback_query(calls.TransactionPage.filter())
 async def callback_transaction_page(callback: CallbackQuery, callback_data: calls.TransactionPage, state: FSMContext):
+    last_page = 0
     try:
         await state.set_state(None)
         await throw_float_message(state, callback.message, "⌛️")
@@ -249,7 +257,7 @@ async def callback_transaction_page(callback: CallbackQuery, callback_data: call
         transes = data.get("transactions") or []
         if not transes:
             from plbot.playerokbot import get_playerok_bot as plbot
-            transes = plbot().account.get_transactions()
+            transes = (await asyncio.to_thread(plbot().account.get_transactions)).transactions
             await state.update_data(transactions=transes)
 
         trans = next((c for c in transes if c.id == trans_id), None)
@@ -274,6 +282,7 @@ async def callback_transaction_page(callback: CallbackQuery, callback_data: call
 
 @router.callback_query(calls.ReviewPage.filter())
 async def callback_review_page(callback: CallbackQuery, callback_data: calls.ReviewPage, state: FSMContext):
+    last_page = 0
     try:
         await state.set_state(None)
         await throw_float_message(state, callback.message, "⌛️")
@@ -287,7 +296,7 @@ async def callback_review_page(callback: CallbackQuery, callback_data: calls.Rev
         reviews = data.get("reviews") or []
         if not reviews:
             from plbot.playerokbot import get_playerok_bot as plbot
-            reviews = plbot().account.get_my_reviews()
+            reviews = (await asyncio.to_thread(plbot().account.get_my_reviews)).reviews
             await state.update_data(reviews=reviews)
 
         review = next((c for c in reviews if c.id == review_id), None)

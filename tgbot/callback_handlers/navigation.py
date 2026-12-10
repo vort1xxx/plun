@@ -1,3 +1,4 @@
+import asyncio
 from aiogram import Router
 from aiogram.types import CallbackQuery
 from aiogram.fsm.context import FSMContext
@@ -27,7 +28,7 @@ async def _load_withdrawal_info(state: FSMContext):
     try: 
         crsr = None
         while True:
-            card_list = acc.get_verified_cards(after_cursor=crsr)
+            card_list = await asyncio.to_thread(acc.get_verified_cards, after_cursor=crsr)
             if not card_list.page_info.has_next_page: break
             crsr = card_list.page_info.end_cursor
         
@@ -38,7 +39,7 @@ async def _load_withdrawal_info(state: FSMContext):
         pass
 
     try: 
-        sbp_banks = acc.get_sbp_bank_members()
+        sbp_banks = await asyncio.to_thread(acc.get_sbp_bank_members)
         await state.update_data(sbp_banks=sbp_banks)
         if credentials_type == "sbp":
             sbp_bank = [bank for bank in sbp_banks if bank.id == sbp_bank_id][0]

@@ -28,7 +28,7 @@ async def _send_mess(message: types.Message, state: FSMContext):
 
     from plbot.playerokbot import get_playerok_bot as plbot
     acc = plbot().account
-    chat = plbot().get_chat_by_id(chat_id)
+    chat = await asyncio.to_thread(plbot().get_chat_by_id, chat_id)
 
     sent_msg = ""
 
@@ -64,15 +64,12 @@ async def _send_mess(message: types.Message, state: FSMContext):
 
         sent_msg += f", <b>Изображения ({len(photo_paths)})</b>"
 
-    acc.send_message(
-        chat_id=chat.id, 
-        text=text,
-        images=photo_paths
-    )
-    
-    for path in photo_paths:
-        try: os.remove(path)
-        except: pass
+    try:
+        await asyncio.to_thread(acc.send_message, chat_id=chat.id, text=text, images=photo_paths)
+    finally:
+        for path in photo_paths:
+            try: os.remove(path)
+            except OSError: pass
 
     return acc, chat, sent_msg
 
@@ -104,6 +101,7 @@ async def handler_waiting_for_fast_answer_message(message: types.Message, state:
 
 @router.message(states.ActionsStates.waiting_for_chat_answer_message, F.text | F.photo)
 async def handler_waiting_for_chat_answer_message(message: types.Message, state: FSMContext):
+    chat = None
     try:
         await state.set_state(None)
         await throw_float_message(state, message, "⌛")
@@ -136,7 +134,7 @@ async def handler_waiting_for_chat_answer_message(message: types.Message, state:
             state=state,
             message=message,
             text=templ.chat_float_text(chat, e),
-            reply_markup=templ.back_kb(calls.ChatPage(id=chat.id).pack())
+            reply_markup=templ.back_kb(calls.ChatPage(id=chat.id).pack() if chat else calls.MenuNavigation(to="default").pack())
         )
 
 
@@ -221,7 +219,7 @@ async def handler_waiting_for_items_game_name(message: types.Message, state: FSM
         await state.update_data(game_name=name)
 
         from plbot.playerokbot import get_playerok_bot as plbot
-        games = plbot().account.get_games(name=name).games
+        games = (await asyncio.to_thread(plbot().account.get_games, name=name)).games
         await state.update_data(games=games)
         
         await throw_float_message(
@@ -354,7 +352,7 @@ async def handler_waiting_for_reviews_game_name(message: types.Message, state: F
         await state.update_data(game_name=name)
 
         from plbot.playerokbot import get_playerok_bot as plbot
-        games = plbot().account.get_games(name=name).games
+        games = (await asyncio.to_thread(plbot().account.get_games, name=name)).games
         await state.update_data(games=games)
         
         await throw_float_message(

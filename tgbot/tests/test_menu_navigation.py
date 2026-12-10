@@ -13,7 +13,7 @@ from aiogram.filters import Command
 from aiogram.client.session.base import BaseSession
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.methods import DeleteMessage, EditMessageReplyMarkup, EditMessageText, SendMessage, SendPhoto
-from aiogram.types import CallbackQuery, Chat, InlineKeyboardButton, InlineKeyboardMarkup, Message, Update, User
+from aiogram.types import CallbackQuery, Chat, InlineKeyboardButton, InlineKeyboardMarkup, Message, ReplyParameters, Update, User
 
 spec = importlib.util.spec_from_file_location("menu_navigation", Path(__file__).parents[1] / "menu_navigation.py")
 navigation = importlib.util.module_from_spec(spec)
@@ -24,7 +24,7 @@ KEYBOARD = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Н�
 
 
 def message(mid=10, bot=False):
-    return Message(message_id=mid, date=0, chat=Chat(id=1, type="private"),
+    return Message(message_id=mid, date=1, chat=Chat(id=1, type="private"),
                    from_user=User(id=99 if bot else 1, is_bot=bot, first_name="User"),
                    text="Menu", reply_markup=KEYBOARD if bot else None)
 
@@ -205,6 +205,37 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
     async def test_concurrent_commands_share_one_menu(self):
         await asyncio.gather(self.screen(), self.screen())
         self.assertEqual([type(req) for req in self.requests], [SendMessage, EditMessageText])
+
+    async def test_reply_to_notification_does_not_replace_active_menu(self):
+        active = await self.screen()
+        async def handler(event, data):
+            return await self.call(SendMessage(chat_id=1, text="Result", reply_markup=KEYBOARD,
+                                               reply_parameters=ReplyParameters(message_id=7)))
+        await self.nav.handle_update(handler, message(), {"state": self.state})
+        self.assertEqual([type(req) for req in self.requests], [SendMessage, SendMessage])
+        self.assertEqual(self.state.data["accent_message_id"], active.message_id)
+
+    async def test_group_result_does_not_replace_menu_opened_during_work(self):
+        finished = asyncio.Event()
+        notice = AsyncMock()
+        render = AsyncMock()
+
+        async def run(progress):
+            await finished.wait()
+            await navigation.render_after_background_work(progress, render, "Готово")
+
+        async def handler(event, data):
+            progress = await self.call(SendMessage(chat_id=1, text="Поднимаю…", reply_markup=KEYBOARD))
+            return asyncio.create_task(run(progress))
+
+        task = await self.nav.handle_update(handler, message(), {"state": self.state})
+        await self.screen()
+        with patch.object(Message, "answer", notice):
+            finished.set()
+            await task
+        self.assertIsInstance(self.requests[-1], EditMessageText)
+        render.assert_not_awaited()
+        notice.assert_awaited_once_with("Готово", parse_mode=None)
 
     async def test_module_return_button_is_part_of_menu(self):
         event = CallbackQuery(id="callback", from_user=message().from_user, chat_instance="chat",

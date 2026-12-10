@@ -6,7 +6,8 @@ from aiogram.types import (
     CallbackQuery, 
     InputMediaPhoto, 
     FSInputFile,
-    LinkPreviewOptions
+    LinkPreviewOptions,
+    ReplyParameters,
 )
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 
@@ -196,7 +197,7 @@ async def send_new_message(bot, chat_id, text, photo, reply_markup, reply_to, **
         text=text,
         reply_markup=reply_markup,
         parse_mode="HTML",
-        reply_to_message_id=reply_to,
+        reply_parameters=ReplyParameters(message_id=reply_to, allow_sending_without_reply=True) if reply_to else None,
         link_preview_options=LinkPreviewOptions(is_disabled=True),
         **kwargs
     )
@@ -261,7 +262,7 @@ async def throw_float_message(
     if callback:
         await answer_callback(bot, callback)
 
-    if mess:
+    if mess and reply_to is None:
         await state.update_data(accent_message_id=mess.message_id)
 
     return mess

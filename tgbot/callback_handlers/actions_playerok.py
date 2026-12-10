@@ -1,3 +1,4 @@
+import asyncio
 from aiogram import Router
 from aiogram.types import CallbackQuery
 from aiogram.fsm.context import FSMContext
@@ -32,7 +33,7 @@ async def callback_fast_send_fast_reply(callback: CallbackQuery, callback_data: 
         from plbot.playerokbot import get_playerok_bot as plbot
         acc = plbot().account
 
-        acc.send_message(chat_id, reply_text)
+        await asyncio.to_thread(acc.send_message, chat_id, reply_text)
         
         await throw_float_message(
             state=state,
@@ -53,6 +54,8 @@ async def callback_fast_send_fast_reply(callback: CallbackQuery, callback_data: 
 
 @router.callback_query(calls.SendFastReply.filter())
 async def callback_send_fast_reply(callback: CallbackQuery, callback_data: calls.SendFastReply, state: FSMContext):
+    chat_id = callback_data.id
+    chat = None
     try:
         await state.set_state(None)
         data = await state.get_data()
@@ -60,17 +63,16 @@ async def callback_send_fast_reply(callback: CallbackQuery, callback_data: calls
         from plbot.playerokbot import get_playerok_bot as plbot
         acc = plbot().account
 
-        chat_id = callback_data.id
         index = callback_data.index
         
         chat = data.get("chat")
         if not chat:
-            chat = acc.get_chat(chat_id)
+            chat = await asyncio.to_thread(acc.get_chat, chat_id)
 
         fast_replies = sett.get("fast_replies")
         reply_text = fast_replies[index]
 
-        acc.send_message(chat_id, reply_text)
+        await asyncio.to_thread(acc.send_message, chat_id, reply_text)
 
         await callback_chat_page(callback, calls.ChatPage(id=chat_id), state)
     except Exception as e:
@@ -94,7 +96,7 @@ async def callback_fast_change_deal_status(callback: CallbackQuery, callback_dat
         acc = plbot().account
 
         status = ItemDealStatuses.__members__.get(status_str)
-        acc.update_deal(deal_id, status)
+        await asyncio.to_thread(acc.update_deal, deal_id, status)
 
         if status == ItemDealStatuses.SENT:
             text = "✅ Сделка <b>успешно подтверждена</b>"
@@ -132,10 +134,10 @@ async def callback_change_deal_status(callback: CallbackQuery, callback_data: ca
 
         deal = data.get("deal")
         if not deal:
-            deal = acc.get_deal(deal_id)
+            deal = await asyncio.to_thread(acc.get_deal, deal_id)
     
         status = ItemDealStatuses.__members__.get(status_str)
-        acc.update_deal(deal_id, status)
+        await asyncio.to_thread(acc.update_deal, deal_id, status)
 
         await callback_deal_page(callback, calls.DealPage(id=deal_id), state)
     except Exception as e:
@@ -187,7 +189,7 @@ async def callback_sel_message_template(callback: CallbackQuery, callback_data: 
 
     deal = data.get("deal")
     if not deal:
-        deal = acc.get_deal(deal_id)
+        deal = await asyncio.to_thread(acc.get_deal, deal_id)
 
     mt = next((mt for mt in mts if mt.id == mt_id), None)
     mt_str = f"<b>{mt.title}</b>\n{mt.text}"
@@ -218,7 +220,7 @@ async def callback_fast_report_deal_problem(callback: CallbackQuery, callback_da
         mt_id = data.get("mt_id")
         problem_desc = data.get("problem_desc")
 
-        acc.report_deal_problem(deal_id, problem_desc, mt_id)
+        await asyncio.to_thread(acc.report_deal_problem, deal_id, problem_desc, mt_id)
 
         await throw_float_message(
             state=state,
@@ -250,7 +252,7 @@ async def callback_report_deal_problem(callback: CallbackQuery, callback_data: c
         mt_id = data.get("mt_id")
         problem_desc = data.get("problem_desc")
 
-        acc.report_deal_problem(deal_id, problem_desc, mt_id)
+        await asyncio.to_thread(acc.report_deal_problem, deal_id, problem_desc, mt_id)
 
         await callback_deal_page(
             callback, calls.DealPage(id=deal_id), state
@@ -274,7 +276,7 @@ async def callback_publish_item(callback: CallbackQuery, callback_data: calls.Pu
         status_id = data.get("item_pr_status_id")
 
         from plbot.playerokbot import get_playerok_bot as plbot
-        plbot().account.publish_item(item_id, status_id)
+        await asyncio.to_thread(plbot().account.publish_item, item_id, status_id)
 
         await callback_item_page(
             callback, calls.ItemPage(id=item_id), state
@@ -298,7 +300,7 @@ async def callback_increase_item_priority(callback: CallbackQuery, callback_data
         status_id = data.get("item_pr_status_id")
 
         from plbot.playerokbot import get_playerok_bot as plbot
-        plbot().account.increase_item_priority_status(item_id, status_id)
+        await asyncio.to_thread(plbot().account.increase_item_priority_status, item_id, status_id)
 
         await callback_item_page(
             callback, calls.ItemPage(id=item_id), state
@@ -323,7 +325,7 @@ async def callback_delete_item(callback: CallbackQuery, callback_data: calls.Del
         last_page = data.get("last_page", 0)
 
         from plbot.playerokbot import get_playerok_bot as plbot
-        plbot().account.remove_item(item_id)
+        await asyncio.to_thread(plbot().account.remove_item, item_id)
         await notify(callback, "🗑️ Товар удалён")
 
         items = data.get("items")

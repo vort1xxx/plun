@@ -531,14 +531,14 @@ async def render_sel_message_template(message: Message, state: FSMContext, page:
 
         deal = data.get("deal")
         if not deal:
-            deal = acc.get_deal(id=deal_id)
+            deal = await asyncio.to_thread(acc.get_deal, id=deal_id)
 
         data = await state.get_data()
         mt = data.get("mts") or []
 
         if not mt:
             await throw_float_message(state, message, "⌛️")
-            mt_list = acc.get_message_templates(count=24, type=type)
+            mt_list = await asyncio.to_thread(acc.get_message_templates, count=24, type=type)
             mt = mt_list.message_templates
             await state.update_data(mts=mt)
 
@@ -586,7 +586,7 @@ async def render_fast_sel_message_template(message: Message, state: FSMContext, 
 
         if not mt:
             await throw_float_message(state, message, "⌛️")
-            mt_list = acc.get_message_templates(count=24, type=type)
+            mt_list = await asyncio.to_thread(acc.get_message_templates, count=24, type=type)
             mt = mt_list.message_templates
             await state.update_data(mts=mt)
 

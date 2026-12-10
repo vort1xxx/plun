@@ -1,3 +1,4 @@
+import asyncio
 from aiogram import F, Router
 from aiogram.types import CallbackQuery
 from aiogram.fsm.context import FSMContext
@@ -95,7 +96,7 @@ async def callback_confirm_raise_item(callback: CallbackQuery, state: FSMContext
         item = require_state_item(data)
 
         from plbot.playerokbot import get_playerok_bot as plbot
-        pr_statuses = plbot().account.get_item_priority_statuses(item.id, item.raw_price)
+        pr_statuses = await asyncio.to_thread(plbot().account.get_item_priority_statuses, item.id, item.raw_price)
         
         prem_st = next((st for st in pr_statuses if st.price > 0), None)
         if not prem_st:

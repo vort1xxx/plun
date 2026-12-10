@@ -1,3 +1,4 @@
+import asyncio
 from aiogram import F, Router
 from aiogram.types import CallbackQuery, FSInputFile
 from aiogram.fsm.context import FSMContext
@@ -507,7 +508,7 @@ async def callback_refund_deal(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     deal_id = data.get("deal_id")
     
-    plbot.account.update_deal(deal_id, ItemDealStatuses.ROLLED_BACK)
+    await asyncio.to_thread(plbot.account.update_deal, deal_id, ItemDealStatuses.ROLLED_BACK)
     await throw_float_message(
         state=state,
         message=callback.message,
@@ -527,7 +528,7 @@ async def callback_complete_deal(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     deal_id = data.get("deal_id")
     
-    plbot.account.update_deal(deal_id, ItemDealStatuses.SENT)
+    await asyncio.to_thread(plbot.account.update_deal, deal_id, ItemDealStatuses.SENT)
     await throw_float_message(
         state=state,
         message=callback.message,
@@ -550,7 +551,7 @@ async def callback_bump_items(callback: CallbackQuery, state: FSMContext):
         )
 
         from plbot.playerokbot import get_playerok_bot as plbot
-        success, total, cnt, error = plbot().bump_items()
+        success, total, cnt, error = await asyncio.to_thread(plbot().bump_items)
         
         if success:
             await throw_float_message(
@@ -588,7 +589,7 @@ async def callback_request_withdrawal(callback: CallbackQuery, state: FSMContext
         )
 
         from plbot.playerokbot import get_playerok_bot as plbot
-        success, bal, error = plbot().request_withdrawal()
+        success, bal, error = await asyncio.to_thread(plbot().request_withdrawal)
         
         if success:
             await throw_float_message(
@@ -1160,7 +1161,7 @@ async def callback_mark_chat_as_read(callback: CallbackQuery, state: FSMContext)
     chat_id = data.get("chat_id")
 
     from plbot.playerokbot import get_playerok_bot as plbot
-    plbot().account.mark_chat_as_read(chat_id)
+    await asyncio.to_thread(plbot().account.mark_chat_as_read, chat_id)
 
     return await callback_chat_page(
         callback, calls.ChatPage(id=chat_id), state
@@ -1352,7 +1353,7 @@ async def callback_sel_item_pr_status(callback: CallbackQuery, state: FSMContext
         item = require_state_item(data)
 
         from plbot.playerokbot import get_playerok_bot as plbot
-        pr_statuses = plbot().account.get_item_priority_statuses(item.id, item.raw_price)
+        pr_statuses = await asyncio.to_thread(plbot().account.get_item_priority_statuses, item.id, item.raw_price)
         if not pr_statuses:
             raise Exception("❌ Playerok не вернул ни одного статуса приоритета для этого товара")
         await state.update_data(item_pr_statuses=pr_statuses)

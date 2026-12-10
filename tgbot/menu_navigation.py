@@ -1,17 +1,19 @@
 """Keep one menu per chat across built-in screens and module handlers."""
 import asyncio
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import logging
+from time import monotonic
 
 from aiogram import BaseMiddleware
 from aiogram.client.session.middlewares.base import BaseRequestMiddleware
+from aiogram.dispatcher.event.bases import UNHANDLED
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.methods import (
     DeleteMessage, EditMessageMedia, EditMessageReplyMarkup, EditMessageText,
     SendMessage, SendPhoto,
 )
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
+from aiogram.types import CallbackQuery, InaccessibleMessage, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
 
 logger = logging.getLogger("universal.telegram.navigation")
 _navigation = ContextVar("menu_navigation", default=None)
@@ -45,9 +47,12 @@ class MenuNavigation(BaseMiddleware, BaseRequestMiddleware):
 
     async def handle_update(self, handler, event, data):
         if isinstance(event, CallbackQuery) and (event.data or "").startswith(("reports:", "profitreport:", "dealsreport:")):
-            await event.answer("Отчёты отключены. Откройте главное меню: /start.")
+            await self.answer_safely(event, "Отчёты отключены. Откройте главное меню через /start.")
             return None
         message = event.message if isinstance(event, CallbackQuery) else event
+        if isinstance(message, InaccessibleMessage):
+            await self.answer_safely(event, "Сообщение недоступно. Откройте меню через /start.")
+            return None
         if not message or not getattr(message, "chat", None):
             return await handler(event, data)
         if not isinstance(event, CallbackQuery):
@@ -55,7 +60,9 @@ class MenuNavigation(BaseMiddleware, BaseRequestMiddleware):
             if command and command[0].startswith("/") and command[0][1:].split("@", 1)[0].lower() in REMOVED_COMMANDS:
                 return None
         key = (message.chat.id, getattr(message, "message_thread_id", None))
+        started = monotonic()
         async with self.locks.setdefault(key, asyncio.Lock()):
+            acquired = monotonic()
             state = data.get("state")
             stored = await state.get_data() if state else {}
             previous = self.menus.get(key)
@@ -66,13 +73,34 @@ class MenuNavigation(BaseMiddleware, BaseRequestMiddleware):
                                  isinstance(event, CallbackQuery) and (event.data or "").startswith("mm:open:"), self)
             token = _navigation.set(current)
             try:
-                return await handler(event, data)
+                result = await handler(event, data)
+                if isinstance(event, CallbackQuery) and result is UNHANDLED:
+                    await self.answer_safely(event, "Эта кнопка устарела. Откройте меню через /start.")
+                    return None
+                return result
+            except Exception:
+                if not isinstance(event, CallbackQuery):
+                    raise
+                logger.exception("Ошибка кнопки Telegram (%s)", (event.data or "").split(":", 1)[0])
+                await self.answer_safely(event, "Не удалось выполнить действие. Подробности в журнале бота.")
             finally:
                 try:
                     if state and current.message_id:
                         await state.update_data(accent_message_id=current.message_id)
                 finally:
                     _navigation.reset(token)
+                    elapsed = monotonic() - acquired
+                    waiting = acquired - started
+                    if isinstance(event, CallbackQuery) and elapsed + waiting >= 3:
+                        logger.info("Медленная кнопка Telegram (%s): ожидание %.1f с, выполнение %.1f с",
+                                    (event.data or "").split(":", 1)[0], waiting, elapsed)
+
+    @staticmethod
+    async def answer_safely(event, text):
+        try:
+            await event.answer(text)
+        except TelegramAPIError:
+            logger.debug("Не удалось ответить на нажатие кнопки Telegram", exc_info=True)
 
     async def discard(self, bot, chat_id, message_id):
         try:
@@ -102,6 +130,8 @@ class MenuNavigation(BaseMiddleware, BaseRequestMiddleware):
         sending = isinstance(method, (SendMessage, SendPhoto))
         editing = isinstance(method, (EditMessageText, EditMessageMedia))
         markup = getattr(method, "reply_markup", None)
+        if sending and (getattr(method, "reply_parameters", None) or getattr(method, "reply_to_message_id", None)):
+            return await make_request(bot, method)
         if not ((sending and isinstance(markup, InlineKeyboardMarkup)) or
                 (editing and (markup or method.message_id == current.message_id))):
             return await make_request(bot, method)
@@ -148,8 +178,6 @@ class MenuNavigation(BaseMiddleware, BaseRequestMiddleware):
             )):
                 if target:
                     await self.discard(bot, method.chat_id, target)
-                if sending and getattr(method, "reply_to_message_id", None) == target:
-                    method = method.model_copy(update={"reply_to_message_id": None, "reply_parameters": None})
                 if editing:
                     if isinstance(method, EditMessageText):
                         method = SendMessage(chat_id=method.chat_id, text=method.text,
@@ -184,3 +212,19 @@ async def new_main_menu(state, bot):
     current.owner.menus.pop(current.key, None)
     current.message_id = None
     await state.update_data(accent_message_id=None)
+
+
+async def render_after_background_work(progress, render, notification):
+    """Refresh a progress screen only while it is still the active menu."""
+    current = _navigation.get()
+    if current is None:
+        return await render(progress)
+    owner = current.owner
+    async with owner.locks[current.key]:
+        if owner.menus.get(current.key) is progress:
+            token = _navigation.set(replace(current, task=asyncio.current_task()))
+            try:
+                return await render(progress)
+            finally:
+                _navigation.reset(token)
+    return await progress.answer(notification, parse_mode=None)
