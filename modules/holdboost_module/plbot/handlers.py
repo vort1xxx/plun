@@ -96,7 +96,7 @@ def get_boost_plan(item_id: str, item_name: str, settings: dict) -> tuple[int, i
     mappings = settings.get("boost_mappings", [])
     if not mappings:
         amount = extract_amount_from_item_name(item_name, settings["playerok"]["item_keyword"])
-        return (amount, boost_months(settings, {})) if amount else None
+        return (amount, 1) if amount else None
 
     # После покупки ID может измениться. По названию должны совпадать и количество, и срок.
     matches = [row for row in mappings if item_id and str(row.get("item_id")) == item_id]
@@ -106,7 +106,7 @@ def get_boost_plan(item_id: str, item_name: str, settings: dict) -> tuple[int, i
             row for row in mappings
             if name and " ".join(str(row.get("item_name") or "").split()).casefold() == name
         ]
-    plans = {(int(row["amount"]), boost_months(settings, row)) for row in matches}
+    plans = {(int(row["amount"]), boost_months(row)) for row in matches}
     if len(plans) == 1:
         return plans.pop()
     if plans:
@@ -281,7 +281,7 @@ def process_confirmed_deal(plbot: "PlayerokBot", deal_id: str) -> None:
     active_threads.add(deal_id)
     try:
         deal_data = deals[deal_id]
-        months = boost_months(config, deal_data)
+        months = boost_months(deal_data)
         set_deal_state(deal_id, status="PROCESSING", boost_months=months)
         logger.info(
             "%s Создаю заказ HoldBoost: deal=%s amount=%s months=%s preset_id=%s",

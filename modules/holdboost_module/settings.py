@@ -11,7 +11,6 @@ CONFIG = SettingsFile(
         "holdboost": {
             "api_key": "",
             "base_url": "https://api.holdboost.store",
-            "boost_months": 1,
             "poll_seconds": 10,
             "poll_attempts": 90,
             "preset_id": ""
@@ -81,8 +80,9 @@ MESSAGES = SettingsFile(
 DATA = [CONFIG, MESSAGES]
 
 
-def boost_months(config: dict, entry: dict) -> int:
-    value = entry.get("boost_months", config.get("holdboost", {}).get("boost_months", 1))
+def boost_months(entry: dict) -> int:
+    # Старые привязки и ожидающие ссылку сделки всегда остаются на один месяц.
+    value = entry.get("boost_months", 1)
     if str(value) not in ("1", "3"):
         raise ValueError("Срок бустов должен быть 1 или 3 месяца")
     return int(value)

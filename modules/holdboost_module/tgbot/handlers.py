@@ -473,13 +473,12 @@ async def import_config_file(message: types.Message, state: FSMContext):
                 "item_name": str(entry.get("item_name", item_id)),
                 "item_url": str(entry.get("item_url", "")),
                 "amount": amount,
-                **({"boost_months": boost_months({}, entry)} if "boost_months" in entry else {}),
+                "boost_months": boost_months(entry),
             })
 
         current = _config()
         merged = dict(current)
         merged["holdboost"] = {**current.get("holdboost", {}), **holdboost}
-        merged["holdboost"]["boost_months"] = boost_months(merged, {})
         merged["playerok"] = {**current.get("playerok", {}), **playerok}
         merged["boost_mappings"] = mappings
         merged["holdboost"]["api_key"] = str(merged["holdboost"].get("api_key", "")).strip()
@@ -589,7 +588,7 @@ async def list_mappings(callback: types.CallbackQuery):
     buttons = []
     for mapping in mappings:
         number = int(mapping.get("num", 0))
-        lines.append(f"\n{number}. <b>{escape(str(mapping.get('item_name', mapping.get('item_id'))))}</b> — {int(mapping.get('amount', 0))} бустов на {boost_months(config, mapping)} мес.")
+        lines.append(f"\n{number}. <b>{escape(str(mapping.get('item_name', mapping.get('item_id'))))}</b> — {int(mapping.get('amount', 0))} бустов на {boost_months(mapping)} мес.")
         buttons.append([InlineKeyboardButton(text=f"🗑 Удалить {number}", callback_data=f"holdboost:delete:{number}")])
     buttons.append([InlineKeyboardButton(text="⬅️ В настройки", callback_data="holdboost:menu")])
     await callback.message.answer("".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons), parse_mode="HTML")
