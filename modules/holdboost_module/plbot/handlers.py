@@ -18,7 +18,7 @@ from tgbot.telegrambot import get_telegram_bot, get_telegram_bot_loop
 
 from ..data import Data as data
 from ..meta import NAME, PREFIX
-from ..settings import DATA, Settings as sett
+from ..settings import DATA, Settings as sett, boost_months
 
 if TYPE_CHECKING:
     from plbot.playerokbot import PlayerokBot
@@ -80,8 +80,8 @@ def set_deal_state(deal_id: str, **values: Any) -> None:
         )
 
 
-def extract_amount_from_item_name(item_name: str) -> int | None:
-    keyword = re.escape(config["playerok"]["item_keyword"])
+def extract_amount_from_item_name(item_name: str, keyword: str) -> int | None:
+    keyword = re.escape(keyword)
     match = re.search(rf"(\d+)\s*{keyword}\b", item_name, flags=re.IGNORECASE)
     if not match:
         return None
@@ -92,37 +92,26 @@ def extract_amount_from_item_name(item_name: str) -> int | None:
     return amount
 
 
-def get_boost_amount(item_id: str, item_name: str) -> int | None:
-    """Ищет связку по ID, затем по полному названию; без связок — старый режим."""
-    mappings = config.get("boost_mappings", [])
-    for mapping in mappings:
-        if str(mapping.get("item_id")) == str(item_id):
-            return int(mapping["amount"])
-    if mappings:
-        # The item attached to a purchase can have a different ID from the
-        # published listing. Only match its full saved name, never just BOOST
-        # or the number in the title, so unrelated listings stay excluded.
-        normalized_name = " ".join(item_name.split()).casefold()
-        matching_amounts = {
-            int(mapping["amount"])
-            for mapping in mappings
-            if normalized_name
-            and " ".join(str(mapping.get("item_name") or "").split()).casefold() == normalized_name
-        }
-        if len(matching_amounts) == 1:
-            amount = matching_amounts.pop()
-            logger.info(
-                "%s Товар сопоставлен по полному названию: item_id=%s item_name=%r amount=%s",
-                PREFIX, item_id, item_name, amount,
-            )
-            return amount
-        if len(matching_amounts) > 1:
-            logger.warning(
-                "%s Неоднозначные привязки по названию: item_id=%s item_name=%r amounts=%s",
-                PREFIX, item_id, item_name, sorted(matching_amounts),
-            )
-        return None
-    return extract_amount_from_item_name(item_name)
+def get_boost_plan(item_id: str, item_name: str, settings: dict) -> tuple[int, int] | None:
+    mappings = settings.get("boost_mappings", [])
+    if not mappings:
+        amount = extract_amount_from_item_name(item_name, settings["playerok"]["item_keyword"])
+        return (amount, boost_months(settings, {})) if amount else None
+
+    # После покупки ID может измениться. По названию должны совпадать и количество, и срок.
+    matches = [row for row in mappings if item_id and str(row.get("item_id")) == item_id]
+    if not matches:
+        name = " ".join(item_name.split()).casefold()
+        matches = [
+            row for row in mappings
+            if name and " ".join(str(row.get("item_name") or "").split()).casefold() == name
+        ]
+    plans = {(int(row["amount"]), boost_months(settings, row)) for row in matches}
+    if len(plans) == 1:
+        return plans.pop()
+    if plans:
+        logger.warning("%s Неоднозначные привязки: item_id=%s plans=%s", PREFIX, item_id, sorted(plans))
+    return None
 
 
 def extract_discord_invite(text: str) -> str | None:
@@ -207,11 +196,11 @@ def holdboost_request(method: str, path: str, **kwargs) -> dict:
     return result
 
 
-def create_holdboost_order(invite: str, amount: int) -> dict:
+def create_holdboost_order(invite: str, amount: int, months: int) -> dict:
     payload = {
         "guild_invite": invite,
         "amount": amount,
-        "boost_months": config["holdboost"]["boost_months"]
+        "boost_months": months
     }
     preset_id = str(config.get("holdboost", {}).get("preset_id", "") or "").strip()
     # preset_id из POST /v1/external/orders: пресет персональной рекламы,
@@ -292,13 +281,14 @@ def process_confirmed_deal(plbot: "PlayerokBot", deal_id: str) -> None:
     active_threads.add(deal_id)
     try:
         deal_data = deals[deal_id]
-        set_deal_state(deal_id, status="PROCESSING")
+        months = boost_months(config, deal_data)
+        set_deal_state(deal_id, status="PROCESSING", boost_months=months)
         logger.info(
             "%s Создаю заказ HoldBoost: deal=%s amount=%s months=%s preset_id=%s",
             PREFIX,
             deal_id,
             deal_data["amount"],
-            config["holdboost"]["boost_months"],
+            months,
             str(config.get("holdboost", {}).get("preset_id", "") or "") or "—",
         )
         try:
@@ -309,7 +299,7 @@ def process_confirmed_deal(plbot: "PlayerokBot", deal_id: str) -> None:
                     plbot,
                     server=deal_data.get("invite"),
                     amount=deal_data["amount"],
-                    months=config["holdboost"]["boost_months"],
+                    months=months,
                     item=_item_binding(deal_data),
                 )
             )
@@ -318,7 +308,8 @@ def process_confirmed_deal(plbot: "PlayerokBot", deal_id: str) -> None:
 
         response = create_holdboost_order(
             deal_data["invite"],
-            int(deal_data["amount"])
+            int(deal_data["amount"]),
+            months,
         )
 
         if not response.get("success"):
@@ -336,7 +327,7 @@ def process_confirmed_deal(plbot: "PlayerokBot", deal_id: str) -> None:
         if result.get("status") != "COMPLETED" or done < amount:
             raise RuntimeError(f"HoldBoost заказ не выполнен полностью: {json.dumps(result, ensure_ascii=False)}")
 
-        plbot.send_message(deal_data["chat_id"], msg("done", plbot, done=done, amount=amount, item=_item_binding(deal_data)))
+        plbot.send_message(deal_data["chat_id"], msg("done", plbot, done=done, amount=amount, months=months, item=_item_binding(deal_data)))
         logger.info("%s Покупателю отправлено подтверждение выдачи: deal=%s", PREFIX, deal_id)
         if config["playerok"]["auto_complete_deal"]:
             plbot.account.update_deal(deal_id, ItemDealStatuses.SENT)
@@ -385,10 +376,14 @@ async def on_new_deal(plbot: "PlayerokBot", event: NewDealEvent):
         item_id or "—",
         item_name or "—",
     )
-    amount = get_boost_amount(item_id, item_name)
-    if amount is None:
-        configured = config.get("boost_mappings", [])
-        keyword = str(config.get("playerok", {}).get("item_keyword", "BOOST")).casefold()
+    settings = sett.get("config")
+    if settings is None:
+        notify_telegram(f"⚠️ HoldBoost не смог прочитать настройки для сделки {deal_id}. Проверьте конфиг.")
+        return
+    plan = get_boost_plan(item_id, item_name, settings)
+    if plan is None:
+        configured = settings.get("boost_mappings", [])
+        keyword = str(settings.get("playerok", {}).get("item_keyword", "BOOST")).casefold()
         looks_like_boost = keyword and keyword in item_name.casefold()
         logger.warning(
             "%s Оплаченная сделка %s пропущена: товар не сопоставлен (item_id=%s, item_name=%r, mappings=%s)",
@@ -407,6 +402,7 @@ async def on_new_deal(plbot: "PlayerokBot", event: NewDealEvent):
             )
         return
 
+    amount, months = plan
     logger.info("%s Найдена оплата HoldBoost: deal=%s item_id=%s amount=%s", PREFIX, deal_id, item_id, amount)
 
     # Ссылка берётся из полей, заполненных покупателем при оформлении: сначала
@@ -421,6 +417,7 @@ async def on_new_deal(plbot: "PlayerokBot", event: NewDealEvent):
         "item_name": item_name,
         "item_id": str(item_id),
         "amount": amount,
+        "boost_months": months,
         "invite": invite or "",
         "status": "PROCESSING" if invite else "WAIT_INVITE",
         "created_at": int(time.time()),

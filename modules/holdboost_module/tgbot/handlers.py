@@ -1,5 +1,6 @@
 import asyncio
 import json
+import secrets
 from html import escape
 from io import BytesIO
 from logging import getLogger
@@ -16,7 +17,7 @@ from plbot.playerokbot import get_playerok_bot
 
 from ..meta import NAME
 from ..module_logging import get_log_bytes
-from ..settings import Settings
+from ..settings import Settings, boost_months
 from .states import HoldBoostSetup
 
 router = Router()
@@ -472,11 +473,13 @@ async def import_config_file(message: types.Message, state: FSMContext):
                 "item_name": str(entry.get("item_name", item_id)),
                 "item_url": str(entry.get("item_url", "")),
                 "amount": amount,
+                **({"boost_months": boost_months({}, entry)} if "boost_months" in entry else {}),
             })
 
         current = _config()
         merged = dict(current)
         merged["holdboost"] = {**current.get("holdboost", {}), **holdboost}
+        merged["holdboost"]["boost_months"] = boost_months(merged, {})
         merged["playerok"] = {**current.get("playerok", {}), **playerok}
         merged["boost_mappings"] = mappings
         merged["holdboost"]["api_key"] = str(merged["holdboost"].get("api_key", "")).strip()
@@ -530,22 +533,45 @@ async def boost_amount_entered(message: types.Message, state: FSMContext):
             raise ValueError
     except ValueError:
         return await message.answer("Введите положительное целое число бустов, например 1, 5 или 100.")
+    token = secrets.token_hex(6)
+    await state.update_data(amount=amount, duration_token=token)
+    await state.set_state(HoldBoostSetup.duration)
+    await message.answer(
+        "На какой срок выдавать бусты?",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="1 месяц", callback_data=f"holdboost:duration:{token}:1"),
+             InlineKeyboardButton(text="3 месяца", callback_data=f"holdboost:duration:{token}:3")],
+            [InlineKeyboardButton(text="Отмена", callback_data="holdboost:menu")],
+        ]),
+    )
+
+
+@router.callback_query(F.data.startswith("holdboost:duration:"))
+async def duration_selected(callback: types.CallbackQuery, state: FSMContext):
+    if not _authorized(callback.from_user.id):
+        return await callback.answer("Сначала авторизуйтесь в боте.", show_alert=True)
     data = await state.get_data()
+    token, _, value = callback.data.removeprefix("holdboost:duration:").partition(":")
+    if (await state.get_state() != HoldBoostSetup.duration.state
+            or token != data.get("duration_token") or value not in ("1", "3")):
+        return await callback.answer("Этот выбор устарел. Откройте /holdboost.", show_alert=True)
+    months = int(value)
     config = _config()
-    mappings = [row for row in config.get("boost_mappings", []) if str(row.get("item_id")) != data["item_id"]]
-    next_num = max((int(row.get("num", 0) or 0) for row in mappings), default=0) + 1
-    mappings.append({
-        "num": next_num,
-        "item_id": data["item_id"],
-        "item_name": data["item_name"],
-        "item_url": data["item_url"],
-        "amount": amount,
-    })
-    config["boost_mappings"] = mappings
+    mappings = config.setdefault("boost_mappings", [])
+    row = next((row for row in mappings if str(row.get("item_id")) == data["item_id"]), None)
+    if row is None:
+        row = {"item_id": data["item_id"]}
+        mappings.append(row)
+    row.update(item_name=data["item_name"], item_url=data["item_url"],
+               amount=data["amount"], boost_months=months)
+    _ensure_numbers(mappings)
     _save(config)
     await state.clear()
-    logger.info("Создана или обновлена привязка HoldBoost: item=%s amount=%s", data["item_id"], amount)
-    await _show(message, f"✅ Для товара <b>{escape(data['item_name'])}</b> сохранено: {amount} бустов.")
+    await callback.answer("Привязка сохранена")
+    await callback.message.edit_text(
+        f"✅ <b>{escape(data['item_name'])}</b> — {data['amount']} бустов на {months} мес.",
+        reply_markup=_keyboard(), parse_mode="HTML",
+    )
 
 
 @router.callback_query(F.data == "holdboost:list")
@@ -563,7 +589,7 @@ async def list_mappings(callback: types.CallbackQuery):
     buttons = []
     for mapping in mappings:
         number = int(mapping.get("num", 0))
-        lines.append(f"\n{number}. <b>{escape(str(mapping.get('item_name', mapping.get('item_id'))))}</b> — {int(mapping.get('amount', 0))} бустов")
+        lines.append(f"\n{number}. <b>{escape(str(mapping.get('item_name', mapping.get('item_id'))))}</b> — {int(mapping.get('amount', 0))} бустов на {boost_months(config, mapping)} мес.")
         buttons.append([InlineKeyboardButton(text=f"🗑 Удалить {number}", callback_data=f"holdboost:delete:{number}")])
     buttons.append([InlineKeyboardButton(text="⬅️ В настройки", callback_data="holdboost:menu")])
     await callback.message.answer("".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons), parse_mode="HTML")

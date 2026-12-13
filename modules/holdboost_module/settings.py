@@ -81,6 +81,13 @@ MESSAGES = SettingsFile(
 DATA = [CONFIG, MESSAGES]
 
 
+def boost_months(config: dict, entry: dict) -> int:
+    value = entry.get("boost_months", config.get("holdboost", {}).get("boost_months", 1))
+    if str(value) not in ("1", "3"):
+        raise ValueError("Срок бустов должен быть 1 или 3 месяца")
+    return int(value)
+
+
 class Settings:
     @staticmethod
     def get(name: str) -> dict:
