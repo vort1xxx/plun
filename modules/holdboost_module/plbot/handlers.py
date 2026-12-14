@@ -4,7 +4,7 @@ import re
 import time
 import traceback
 from logging import getLogger
-from threading import Event as ThreadingEvent, Thread
+from threading import Event as ThreadingEvent, RLock, Thread
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -12,7 +12,7 @@ import requests
 from colorama import Fore
 
 from playerokapi.enums import ItemDealStatuses
-from playerokapi.listener.events import NewDealEvent, NewMessageEvent
+from playerokapi.listener.events import DealRolledBackEvent, NewDealEvent, NewMessageEvent
 from settings import Settings as global_sett
 from tgbot.telegrambot import get_telegram_bot, get_telegram_bot_loop
 
@@ -29,6 +29,7 @@ logger = getLogger(f"{NAME}.playerok")
 config = sett.get("config")
 deals = data.get("deals")
 stop_cycles_event = ThreadingEvent()
+deal_lock = RLock()
 active_threads: set[str] = set()
 unmapped_items_notified: set[str] = set()
 
@@ -64,12 +65,15 @@ def _log_telegram_send_failure(future, user_id: int | str) -> None:
         )
 
 
-def set_deal_state(deal_id: str, **values: Any) -> None:
-    current = deals.setdefault(deal_id, {})
-    old_status = current.get("status")
-    current.update(values)
-    current["updated_at"] = int(time.time())
-    save_deals()
+def set_deal_state(deal_id: str, **values: Any) -> bool:
+    with deal_lock:
+        current = deals.setdefault(deal_id, {})
+        old_status = current.get("status")
+        if old_status == "ROLLED_BACK":
+            return False
+        current.update(values)
+        current["updated_at"] = int(time.time())
+        save_deals()
     if "status" in values and values["status"] != old_status:
         logger.info(
             "%s Состояние сделки изменено: deal=%s %s -> %s",
@@ -78,6 +82,30 @@ def set_deal_state(deal_id: str, **values: Any) -> None:
             old_status or "—",
             values["status"],
         )
+    return True
+
+
+def refunded(deal_id: str, actual=None) -> bool:
+    if getattr(actual, "status", None) == ItemDealStatuses.ROLLED_BACK:
+        set_deal_state(deal_id, status="ROLLED_BACK")
+    return deals.get(deal_id, {}).get("status") == "ROLLED_BACK"
+
+
+async def on_deal_rolled_back(plbot: "PlayerokBot", event: DealRolledBackEvent):
+    deal_id = event.deal.id
+    # Возврат может прийти до окончания загрузки оплаченной сделки.
+    set_deal_state(deal_id, status="ROLLED_BACK")
+
+
+def still_paid(plbot: "PlayerokBot", deal_id: str) -> bool:
+    if refunded(deal_id):
+        return False
+    actual = fetch_full_deal(plbot, deal_id)
+    if refunded(deal_id, actual):
+        return False
+    if getattr(actual, "status", None) not in (ItemDealStatuses.PAID, ItemDealStatuses.PENDING):
+        raise RuntimeError("Playerok не подтвердил активную оплату сделки")
+    return True
 
 
 def extract_amount_from_item_name(item_name: str, keyword: str) -> int | None:
@@ -214,11 +242,13 @@ def get_holdboost_order(id: str) -> dict:
     return holdboost_request("GET", f"/v1/external/orders/{id}")
 
 
-def wait_holdboost_result(id: str) -> dict:
+def wait_holdboost_result(id: str, deal_id: str) -> dict | None:
     poll_attempts = int(config["holdboost"]["poll_attempts"])
     poll_seconds = int(config["holdboost"]["poll_seconds"])
 
     for attempt in range(1, poll_attempts + 1):
+        if refunded(deal_id):
+            return None
         response = get_holdboost_order(id)
 
         if not response.get("success"):
@@ -274,15 +304,15 @@ def fetch_full_deal(plbot: "PlayerokBot", deal_id: str, fallback=None):
 
 
 def process_confirmed_deal(plbot: "PlayerokBot", deal_id: str) -> None:
-    if deal_id in active_threads:
-        logger.warning("%s Повторное подтверждение сделки проигнорировано: deal=%s", PREFIX, deal_id)
-        return
-
-    active_threads.add(deal_id)
+    with deal_lock:
+        if deal_id in active_threads or deals[deal_id]["status"] != "PROCESSING":
+            return
+        active_threads.add(deal_id)
     try:
         deal_data = deals[deal_id]
         months = boost_months(deal_data)
-        set_deal_state(deal_id, status="PROCESSING", boost_months=months)
+        if not still_paid(plbot, deal_id):
+            return
         logger.info(
             "%s Создаю заказ HoldBoost: deal=%s amount=%s months=%s preset_id=%s",
             PREFIX,
@@ -306,6 +336,8 @@ def process_confirmed_deal(plbot: "PlayerokBot", deal_id: str) -> None:
         except Exception:
             logger.error("%s Не удалось отправить сообщение о начале выдачи: deal=%s", PREFIX, deal_id)
 
+        if refunded(deal_id):
+            return
         response = create_holdboost_order(
             deal_data["invite"],
             int(deal_data["amount"]),
@@ -318,8 +350,11 @@ def process_confirmed_deal(plbot: "PlayerokBot", deal_id: str) -> None:
         order_id = order["id"]
         logger.info("%s Заказ HoldBoost создан: deal=%s order=%s", PREFIX, deal_id, order_id)
 
-        set_deal_state(deal_id,status="HOLDBOOST_CREATED",holdboost_order_id=order_id)
-        result = wait_holdboost_result(order_id)
+        if not set_deal_state(deal_id, status="HOLDBOOST_CREATED", holdboost_order_id=order_id):
+            return
+        result = wait_holdboost_result(order_id, deal_id)
+        if result is None or not still_paid(plbot, deal_id):
+            return
 
         done = int(result.get("boosts_done") or 0)
         amount = int(deal_data["amount"])
@@ -329,7 +364,7 @@ def process_confirmed_deal(plbot: "PlayerokBot", deal_id: str) -> None:
 
         plbot.send_message(deal_data["chat_id"], msg("done", plbot, done=done, amount=amount, months=months, item=_item_binding(deal_data)))
         logger.info("%s Покупателю отправлено подтверждение выдачи: deal=%s", PREFIX, deal_id)
-        if config["playerok"]["auto_complete_deal"]:
+        if config["playerok"]["auto_complete_deal"] and not refunded(deal_id):
             plbot.account.update_deal(deal_id, ItemDealStatuses.SENT)
             logger.info("%s Сделка Playerok автоматически отмечена выполненной: deal=%s", PREFIX, deal_id)
 
@@ -338,9 +373,12 @@ def process_confirmed_deal(plbot: "PlayerokBot", deal_id: str) -> None:
             logger.info(f"{PREFIX} {Fore.LIGHTWHITE_EX}{deal_id}{Fore.WHITE}: бусты выданы {done}/{amount}")
 
     except Exception as exc:
+        if refunded(deal_id) or refunded(deal_id, fetch_full_deal(plbot, deal_id)):
+            return
         error = str(exc)
         logger.exception("%s Ошибка обработки сделки %s в HoldBoost", PREFIX, deal_id)
-        set_deal_state(deal_id, status="ERROR", error=error)
+        if not set_deal_state(deal_id, status="ERROR", error=error):
+            return
         try:
             plbot.send_message(deals[deal_id]["chat_id"], msg("customer_error", plbot, item=_item_binding(deals.get(deal_id, {}))))
         except Exception:
@@ -357,13 +395,15 @@ def process_confirmed_deal(plbot: "PlayerokBot", deal_id: str) -> None:
             error=error
         ) or error)
     finally:
-        active_threads.discard(deal_id)
+        with deal_lock:
+            active_threads.discard(deal_id)
 
 
 async def on_new_deal(plbot: "PlayerokBot", event: NewDealEvent):
     deal_id = event.deal.id
-    existing = deals.get(deal_id)
-    if existing and existing.get("status") in {"WAIT_INVITE", "PROCESSING", "HOLDBOOST_CREATED", "DONE", "ERROR"}:
+    if refunded(deal_id, event.deal):
+        return
+    if deal_id in deals:
         return
 
     item = getattr(event.deal, "item", None)
@@ -408,22 +448,26 @@ async def on_new_deal(plbot: "PlayerokBot", event: NewDealEvent):
     # Ссылка берётся из полей, заполненных покупателем при оформлении: сначала
     # получаем свежую сделку, т.к. в событии obtaining_fields может отсутствовать.
     full_deal = await asyncio.to_thread(fetch_full_deal, plbot, deal_id, event.deal)
+    if refunded(deal_id, full_deal):
+        return
     invite = extract_invite_from_deal(full_deal)
 
-    deals[deal_id] = {
-        "chat_id": event.chat.id,
-        "buyer_id": event.deal.user.id if event.deal.user else None,
-        "buyer_username": event.deal.user.username if event.deal.user else None,
-        "item_name": item_name,
-        "item_id": str(item_id),
-        "amount": amount,
-        "boost_months": months,
-        "invite": invite or "",
-        "status": "PROCESSING" if invite else "WAIT_INVITE",
-        "created_at": int(time.time()),
-        "updated_at": int(time.time())
-    }
-    save_deals()
+    with deal_lock:
+        if deal_id in deals:
+            return
+        set_deal_state(
+            deal_id,
+            chat_id=event.chat.id,
+            buyer_id=event.deal.user.id if event.deal.user else None,
+            buyer_username=event.deal.user.username if event.deal.user else None,
+            item_name=item_name,
+            item_id=item_id,
+            amount=amount,
+            boost_months=months,
+            invite=invite or "",
+            status="PROCESSING" if invite else "WAIT_INVITE",
+            created_at=int(time.time()),
+        )
 
     if invite:
         logger.info("%s Discord-ссылка взята из поля оформления покупки: deal=%s invite=%s", PREFIX, deal_id, invite)
@@ -431,6 +475,8 @@ async def on_new_deal(plbot: "PlayerokBot", event: NewDealEvent):
         return
 
     await asyncio.sleep(1)
+    if deals[deal_id]["status"] != "WAIT_INVITE":
+        return
     plbot.send_message(event.chat.id, msg("ask_invite", plbot, item=_item_binding(deals.get(deal_id, {}))))
 
     if config["playerok"]["log_states"]:
@@ -438,34 +484,33 @@ async def on_new_deal(plbot: "PlayerokBot", event: NewDealEvent):
 
 
 async def on_new_message(plbot: "PlayerokBot", event: NewMessageEvent):
-    global deals
-    if event.message.text is None:
-        return
-    if event.message.user.id == plbot.playerok_account.id:
+    text = event.message.text
+    if not text or text.startswith("{{") or event.message.user.id == plbot.playerok_account.id:
         return
 
-    active_deal_id = None
-    for deal_id, deal in deals.items():
-        if deal.get("chat_id") == event.chat.id and deal.get("status") == "WAIT_INVITE":
-            active_deal_id = deal_id
-            break
-
-    if active_deal_id is None:
-        return
-
-    text = event.message.text.strip()
-    invite = extract_discord_invite(text)
-    if not invite:
-        deal = deals[active_deal_id]
-        # Ссылка может появиться в поле оформления позже — перепроверяем сделку.
-        full_deal = fetch_full_deal(plbot, active_deal_id)
-        invite = extract_invite_from_deal(full_deal) if full_deal else None
-        if not invite:
-            logger.warning("%s Некорректная Discord-ссылка: deal=%s", PREFIX, active_deal_id)
-            plbot.send_message(event.chat.id, msg("bad_invite", plbot, item=_item_binding(deals.get(active_deal_id, {}))))
+    with deal_lock:
+        waiting = [key for key, row in deals.items()
+                   if row.get("chat_id") == event.chat.id and row.get("status") == "WAIT_INVITE"]
+    for active_deal_id in waiting:
+        full_deal = await asyncio.to_thread(fetch_full_deal, plbot, active_deal_id)
+        if refunded(active_deal_id, full_deal):
+            continue
+        if getattr(full_deal, "status", None) not in (ItemDealStatuses.PAID, ItemDealStatuses.PENDING):
             return
+        invite = extract_discord_invite(text.strip()) or extract_invite_from_deal(full_deal)
+        with deal_lock:
+            deal = deals[active_deal_id]
+            if deal["status"] != "WAIT_INVITE":
+                return
+            if invite:
+                set_deal_state(active_deal_id, status="PROCESSING", invite=invite)
+        if not invite:
+            plbot.send_message(event.chat.id, msg("bad_invite", plbot, item=_item_binding(deal)))
+            return
+        break
+    else:
+        return
 
-    set_deal_state(active_deal_id, status="PROCESSING", invite=invite)
     logger.info("%s Discord-ссылка получена для сделки %s", PREFIX, active_deal_id)
     Thread(target=process_confirmed_deal, args=(plbot, active_deal_id), daemon=True).start()
 
@@ -473,9 +518,8 @@ async def on_new_message(plbot: "PlayerokBot", event: NewMessageEvent):
 async def run_cycles(_):
     def run():
         while True:
-            global config, deals
+            global config
             config = sett.get("config")
-            deals = data.get("deals")
             if stop_cycles_event.wait(5):
                 return
 

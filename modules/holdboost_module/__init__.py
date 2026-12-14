@@ -6,7 +6,7 @@ from playerokapi.enums import EventTypes
 
 from .meta import *
 from .module_logging import configure_logging
-from .plbot.handlers import on_new_deal, on_new_message, run_cycles, stop_cycles
+from .plbot.handlers import on_deal_rolled_back, on_new_deal, on_new_message, run_cycles, stop_cycles
 from .settings import Settings as ModuleSettings
 from .tgbot import router
 
@@ -64,6 +64,7 @@ BOT_EVENT_HANDLERS = {
 }
 
 PLAYEROK_EVENT_HANDLERS = {
+    EventTypes.DEAL_ROLLED_BACK: [on_deal_rolled_back],
     EventTypes.NEW_DEAL: [on_new_deal],
     EventTypes.NEW_MESSAGE: [on_new_message]
 }
