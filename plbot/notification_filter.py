@@ -26,6 +26,10 @@ def enum_name(value):
     return getattr(value, "name", value)
 
 
+def is_bang_command(text):
+    return (text or "").lstrip().startswith("!")
+
+
 class BuyerNotificationFilter:
     def __init__(self, state, save):
         self.state = state if isinstance(state, dict) else {}
@@ -59,7 +63,7 @@ class BuyerNotificationFilter:
 
     async def should_suppress(self, event, account, orders):
         text = event.message.text or ""
-        if text.lstrip().startswith("!"):
+        if is_bang_command(text):
             return True
         if not DISCORD_INVITE.search(text):
             return False
