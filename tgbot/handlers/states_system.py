@@ -8,6 +8,7 @@ from .. import templates as templ
 from .. import states
 from .. import callback_datas as calls
 from ..helpful import throw_float_message
+from ..menu_navigation import show_shortcut_keyboard
 
 
 router = Router()
@@ -26,6 +27,7 @@ async def handler_waiting_for_password(message: types.Message, state: FSMContext
         sett.set("config", config)
 
         try:
+            await show_shortcut_keyboard(message)
             await throw_float_message(
                 state=state,
                 message=message,
