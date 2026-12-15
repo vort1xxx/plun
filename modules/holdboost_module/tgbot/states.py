@@ -6,6 +6,5 @@ class HoldBoostSetup(StatesGroup):
     boost_amount = State()
     duration = State()
     api_key = State()
-    preset_id = State()
     msg_text = State()
     import_config = State()

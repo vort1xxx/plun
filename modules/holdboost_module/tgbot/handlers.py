@@ -12,6 +12,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 
 from settings import Settings as MainSettings
+from tgbot import callback_datas as calls
 from tgbot.helpful import do_auth
 from plbot.playerokbot import get_playerok_bot
 
@@ -42,10 +43,9 @@ def _config():
 def _save(config):
     Settings.set("config", config)
     logger.info(
-        "Конфигурация HoldBoost сохранена: mappings=%s api_key_present=%s preset_id=%r",
+        "Конфигурация HoldBoost сохранена: mappings=%s api_key_present=%s",
         len(config.get("boost_mappings", [])),
         bool(config.get("holdboost", {}).get("api_key")),
-        str(config.get("holdboost", {}).get("preset_id", "") or "") or None,
     )
 
 
@@ -55,15 +55,17 @@ def _authorized(user_id):
 
 
 def _keyboard():
-    auto_done = bool(_config().get("playerok", {}).get("auto_complete_deal"))
-    preset_id = str(_config().get("holdboost", {}).get("preset_id", "") or "").strip()
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="➕ Привязать товар", callback_data="holdboost:add")],
         [InlineKeyboardButton(text="📋 Мои привязки", callback_data="holdboost:list")],
-        [InlineKeyboardButton(
-            text=f"🎯 Preset ID: {'задан' if preset_id else 'не задан'}",
-            callback_data="holdboost:preset_id",
-        )],
+        [InlineKeyboardButton(text="⚙️ Настройки", callback_data="holdboost:settings")],
+        [InlineKeyboardButton(text="🏠 Главное меню", callback_data=calls.MenuNavigation(to="default").pack())],
+    ])
+
+
+def _settings_keyboard(config):
+    auto_done = bool(config.get("playerok", {}).get("auto_complete_deal"))
+    return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="💬 Сообщения", callback_data="holdboost:msgs")],
         [InlineKeyboardButton(
             text=f"✅ Авто-выполнение сделки: {'вкл' if auto_done else 'выкл'}",
@@ -71,6 +73,7 @@ def _keyboard():
         )],
         [InlineKeyboardButton(text="🔑 API-ключ", callback_data="holdboost:api_key")],
         [InlineKeyboardButton(text="🗄 Архив (сохранение/выгрузка/журнал)", callback_data="holdboost:service")],
+        [InlineKeyboardButton(text="⬅️ В HoldBoost", callback_data="holdboost:menu")],
     ])
 
 
@@ -80,13 +83,13 @@ def _service_keyboard():
         [InlineKeyboardButton(text="📤 Выгрузить конфиг", callback_data="holdboost:export")],
         [InlineKeyboardButton(text="📥 Загрузить конфиг", callback_data="holdboost:import")],
         [InlineKeyboardButton(text="🧾 Скачать журнал", callback_data="holdboost:logs")],
-        [InlineKeyboardButton(text="⬅️ В настройки", callback_data="holdboost:menu")],
+        [InlineKeyboardButton(text="⬅️ В настройки", callback_data="holdboost:settings")],
     ])
 
 
-def _set_keyboard():
+def _back_keyboard(text="⬅️ В настройки", action="settings"):
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="⬅️ В настройки", callback_data="holdboost:menu")],
+        [InlineKeyboardButton(text=text, callback_data=f"holdboost:{action}")],
     ])
 
 
@@ -108,23 +111,24 @@ def _ensure_numbers(mappings):
 
 async def _show(message, note=""):
     mappings = _config().get("boost_mappings", [])
-    holdboost = _config().get("holdboost", {})
-    key_is_set = bool(holdboost.get("api_key"))
-    preset_id = str(holdboost.get("preset_id", "") or "").strip()
-    auto_done = bool(_config().get("playerok", {}).get("auto_complete_deal"))
-    text = (
-        "⚙️ <b>Настройки HoldBoost</b>\n\n"
-        f"Настроено товаров: <b>{len(mappings)}</b>.\n"
-        f"API-ключ: <b>{'задан' if key_is_set else 'не задан'}</b>.\n"
-        f"Preset ID: <b>{escape(preset_id) if preset_id else 'не задан'}</b>.\n"
-        f"Авто-выполнение сделки: <b>{'вкл' if auto_done else 'выкл'}</b>.\n"
-        "Выдача начинается сразу после оплаты: ссылка берётся из полей оформления."
-    )
+    text = ("🚀 <b>HoldBoost</b>\n\n"
+            f"Настроено товаров: <b>{len(mappings)}</b>.\n"
+            "Выдача начинается сразу после оплаты: ссылка берётся из полей оформления.")
     if not mappings:
         text += "\nПока привязок нет."
     if note:
-        text += "\n\n" + note
+        text += "\n\n" + escape(note)
     await message.answer(text, reply_markup=_keyboard(), parse_mode="HTML")
+
+
+async def _show_settings(message, note=""):
+    config = _config()
+    key_is_set = bool(config.get("holdboost", {}).get("api_key"))
+    text = ("⚙️ <b>Настройки HoldBoost</b>\n\n"
+            f"API-ключ: <b>{'задан' if key_is_set else 'не задан'}</b>.")
+    if note:
+        text += "\n\n" + escape(note)
+    await message.answer(text, reply_markup=_settings_keyboard(config), parse_mode="HTML")
 
 
 async def _find_item(value: str):
@@ -156,32 +160,38 @@ async def menu(message: types.Message, state: FSMContext):
 async def menu_back(callback: types.CallbackQuery, state: FSMContext):
     if not _authorized(callback.from_user.id):
         return await callback.answer("Сначала авторизуйтесь в боте.", show_alert=True)
-    await state.clear()
-    try:
-        await callback.message.edit_text(
-            "⚙️ <b>Настройки HoldBoost</b>",
-            reply_markup=_keyboard(),
-            parse_mode="HTML",
-        )
-    except Exception:
-        pass
     await callback.answer()
+    await state.clear()
+    await _show(callback.message)
 
 
-@router.callback_query(F.data == "holdboost:service")
-async def service_tab(callback: types.CallbackQuery):
+@router.callback_query(F.data == "holdboost:settings")
+async def settings_menu(callback: types.CallbackQuery, state: FSMContext):
     if not _authorized(callback.from_user.id):
         return await callback.answer("Сначала авторизуйтесь в боте.", show_alert=True)
     await callback.answer()
-    await callback.message.answer(
-        "🗄 <b>Архив и обслуживание</b>\n\n"
-        "💾 Сохранить — конфиг запишется в настройки модуля.\n"
-        "📤 Выгрузить — пришлю файлом (внутри API-ключ и preset_id).\n"
-        "📥 Загрузить — приму JSON, заменю настройки.\n"
-        "🧾 Скачать журнал — файл holdboost.log.",
-        reply_markup=_service_keyboard(),
-        parse_mode="HTML",
-    )
+    await state.clear()
+    await _show_settings(callback.message)
+
+
+async def _show_service(message, note=""):
+    text = ("🗄 <b>Архив и обслуживание</b>\n\n"
+            "💾 Сохранить — конфиг запишется в настройки модуля.\n"
+            "📤 Выгрузить — пришлю файлом. Внутри API-ключ.\n"
+            "📥 Загрузить — приму JSON, заменю настройки.\n"
+            "🧾 Скачать журнал — файл holdboost.log.")
+    if note:
+        text += "\n\n" + escape(note)
+    await message.answer(text, reply_markup=_service_keyboard(), parse_mode="HTML")
+
+
+@router.callback_query(F.data == "holdboost:service")
+async def service_tab(callback: types.CallbackQuery, state: FSMContext):
+    if not _authorized(callback.from_user.id):
+        return await callback.answer("Сначала авторизуйтесь в боте.", show_alert=True)
+    await callback.answer()
+    await state.clear()
+    await _show_service(callback.message)
 
 
 @router.callback_query(F.data == "holdboost:save")
@@ -190,7 +200,7 @@ async def save_config(callback: types.CallbackQuery):
         return await callback.answer("Сначала авторизуйтесь в боте.", show_alert=True)
     _save(_config())
     await callback.answer("Конфигурация сохранена")
-    await callback.message.answer("✅ Конфигурация сохранена в настройках модуля.")
+    await _show_service(callback.message, "✅ Конфигурация сохранена.")
 
 
 @router.callback_query(F.data == "holdboost:autodone")
@@ -204,49 +214,19 @@ async def toggle_autodone(callback: types.CallbackQuery):
     new_value = playerok["auto_complete_deal"]
     logger.info("Авто-выполнение сделки HoldBoost переключено: %s", new_value)
     await callback.answer(f"Авто-выполнение сделки: {'вкл' if new_value else 'выкл'}", show_alert=True)
-    await _show(callback.message)
-
-
-@router.callback_query(F.data == "holdboost:preset_id")
-async def preset_id_prompt(callback: types.CallbackQuery, state: FSMContext):
-    if not _authorized(callback.from_user.id):
-        return await callback.answer("Сначала авторизуйтесь в боте.", show_alert=True)
-    await callback.answer()
-    current = str(_config().get("holdboost", {}).get("preset_id", "") or "").strip()
-    await state.set_state(HoldBoostSetup.preset_id)
-    await callback.message.answer(
-        "🎯 <b>Preset ID HoldBoost</b>\n\n"
-        "ID пресета для POST /v1/external/orders (персональная реклама).\n"
-        f"Текущее значение: <b>{escape(current) if current else 'не задано'}</b>.\n\n"
-        "Пришлите новый ID пресета или <code>-</code>, чтобы сбросить.",
-        parse_mode="HTML",
-        reply_markup=_set_keyboard(),
-    )
-
-
-@router.message(HoldBoostSetup.preset_id, F.text)
-async def preset_id_entered(message: types.Message, state: FSMContext):
-    if not _authorized(message.from_user.id):
-        await state.clear()
-        return await message.answer("Сначала авторизуйтесь в боте.")
-    raw = message.text.strip()
-    value = "" if raw in {"-", "—"} else raw
-    config = _config()
-    config.setdefault("holdboost", {})["preset_id"] = value
-    _save(config)
-    await state.clear()
-    logger.info("Preset ID HoldBoost обновлён через Telegram: %s", value or "(сброшен)")
-    await _show(
-        message,
-        "🎯 Preset ID сброшен." if not value else f"🎯 Preset ID сохранён: <code>{escape(value)}</code>.",
-    )
+    await _show_settings(callback.message)
 
 
 @router.callback_query(F.data == "holdboost:msgs")
-async def messages_editor(callback: types.CallbackQuery):
+async def messages_editor(callback: types.CallbackQuery, state: FSMContext):
     if not _authorized(callback.from_user.id):
         return await callback.answer("Сначала авторизуйтесь в боте.", show_alert=True)
     await callback.answer()
+    await state.clear()
+    await _show_messages(callback.message)
+
+
+async def _show_messages(message, note=""):
     messages = Settings.get("messages")
     text = ["💬 <b>Сообщения бота</b>\n\nВыберите сообщение для просмотра и правки:"]
     buttons = []
@@ -257,8 +237,11 @@ async def messages_editor(callback: types.CallbackQuery):
             text=f"✉️ {title} ({state})",
             callback_data=f"holdboost:msg:{key}",
         )])
-    buttons.append([InlineKeyboardButton(text="⬅️ В настройки", callback_data="holdboost:menu")])
-    await callback.message.answer("\n".join(text), reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+    buttons.append([InlineKeyboardButton(text="⬅️ В настройки", callback_data="holdboost:settings")])
+    if note:
+        text.append(escape(note))
+    await message.answer("\n".join(text), parse_mode="HTML",
+                         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
 
 
 @router.callback_query(F.data.startswith("holdboost:msg:"))
@@ -322,7 +305,7 @@ async def edit_message_prompt(callback: types.CallbackQuery, state: FSMContext):
         "Переменные: <code>{done}</code>, <code>{amount}</code>, <code>{months}</code>, "
         "<code>{server}</code>, <code>{deal_id}</code>, <code>{item_name}</code>, <code>{error}</code>.",
         parse_mode="HTML",
-        reply_markup=_set_keyboard(),
+        reply_markup=_back_keyboard("⬅️ К списку сообщений", "msgs"),
     )
 
 
@@ -335,7 +318,7 @@ async def edit_message_entered(message: types.Message, state: FSMContext):
     key = data.get("msg_key")
     if key not in MESSAGE_KEYS:
         await state.clear()
-        return await message.answer("Неизвестное сообщение. Начните заново через /holdboost → 💬 Сообщения.")
+        return await message.answer("Неизвестное сообщение. Начните заново через /holdboost → Настройки → Сообщения.")
     text = message.text.strip()
     if not text:
         return await message.answer("Текст пустой. Пришлите текст ещё раз или /holdboost для выхода.")
@@ -346,7 +329,7 @@ async def edit_message_entered(message: types.Message, state: FSMContext):
     Settings.set("messages", messages)
     await state.clear()
     logger.info("Сообщение HoldBoost %s обновлено через Telegram", key)
-    await message.answer(f"✅ Текст сообщения <b>{MESSAGE_KEYS[key]}</b> сохранён.", parse_mode="HTML")
+    await _show_messages(message, f"✅ Текст сообщения «{MESSAGE_KEYS[key]}» сохранён.")
 
 
 @router.callback_query(F.data == "holdboost:api_key")
@@ -355,7 +338,10 @@ async def api_key_prompt(callback: types.CallbackQuery, state: FSMContext):
         return await callback.answer("Сначала авторизуйтесь в боте.", show_alert=True)
     await callback.answer()
     await state.set_state(HoldBoostSetup.api_key)
-    await callback.message.answer("Отправьте новый API-ключ HoldBoost. Он будет сохранён, но не появится в ответном сообщении.")
+    await callback.message.answer(
+        "Отправьте новый API-ключ HoldBoost. Он будет сохранён, но не появится в ответном сообщении.",
+        reply_markup=_back_keyboard(),
+    )
 
 
 @router.message(HoldBoostSetup.api_key, F.text)
@@ -375,11 +361,7 @@ async def api_key_entered(message: types.Message, state: FSMContext):
         await message.delete()
     except Exception:
         pass
-    await message.bot.send_message(
-        chat_id=message.chat.id,
-        text="✅ API-ключ обновлён и сохранён. Значение скрыто.",
-        reply_markup=_keyboard(),
-    )
+    await _show_settings(message, "✅ API-ключ обновлён. Значение скрыто.")
 
 
 @router.callback_query(F.data == "holdboost:export")
@@ -424,7 +406,10 @@ async def import_config_prompt(callback: types.CallbackQuery, state: FSMContext)
         return await callback.answer("Сначала авторизуйтесь в боте.", show_alert=True)
     await callback.answer()
     await state.set_state(HoldBoostSetup.import_config)
-    await callback.message.answer("Отправьте JSON-файл, ранее выгруженный из HoldBoost. Текущие настройки будут заменены.")
+    await callback.message.answer(
+        "Отправьте JSON-файл, ранее выгруженный из HoldBoost. Текущие настройки будут заменены.",
+        reply_markup=_back_keyboard("⬅️ В архив", "service"),
+    )
 
 
 @router.message(HoldBoostSetup.import_config, F.document)
@@ -490,7 +475,7 @@ async def import_config_file(message: types.Message, state: FSMContext):
         _save(merged)
         logger.info("Конфигурация HoldBoost импортирована: mappings=%s", len(mappings))
         await state.clear()
-        return await _show(message, f"✅ Конфиг загружен. Привязок товаров: {len(mappings)}. API-ключ {'задан' if merged['holdboost']['api_key'] else 'не задан'}.")
+        return await _show_service(message, f"✅ Конфиг загружен. Привязок товаров: {len(mappings)}. API-ключ {'задан' if merged['holdboost']['api_key'] else 'не задан'}.")
     except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
         return await message.answer(f"Не удалось загрузить конфиг: {escape(str(exc)[:300])}")
 
@@ -590,7 +575,7 @@ async def list_mappings(callback: types.CallbackQuery):
         number = int(mapping.get("num", 0))
         lines.append(f"\n{number}. <b>{escape(str(mapping.get('item_name', mapping.get('item_id'))))}</b> — {int(mapping.get('amount', 0))} бустов на {boost_months(mapping)} мес.")
         buttons.append([InlineKeyboardButton(text=f"🗑 Удалить {number}", callback_data=f"holdboost:delete:{number}")])
-    buttons.append([InlineKeyboardButton(text="⬅️ В настройки", callback_data="holdboost:menu")])
+    buttons.append([InlineKeyboardButton(text="⬅️ В HoldBoost", callback_data="holdboost:menu")])
     await callback.message.answer("".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons), parse_mode="HTML")
 
 
