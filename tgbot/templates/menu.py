@@ -35,8 +35,6 @@ def menu_kb():
         [
         InlineKeyboardButton(text="🔔 Уведомления", callback_data=calls.MenuNavigation(to="notifications").pack()),
         ],
-        [InlineKeyboardButton(text="━━━  УПРАВЛЕНИЕ  ━━━", callback_data="null_answer")],
-        [InlineKeyboardButton(text="⬆️ Группы поднятия", callback_data="bg:menu")],
         [InlineKeyboardButton(text="━━━  СИСТЕМА  ━━━", callback_data="null_answer")],
         [
         InlineKeyboardButton(text="🗒️ Логи", callback_data=calls.MenuNavigation(to="logs").pack()),
@@ -46,6 +44,11 @@ def menu_kb():
         InlineKeyboardButton(text="🔑 Авторизации", callback_data=calls.SignedUsersPagination(page=0).pack()),
         ],
         [InlineKeyboardButton(text="🗂 Конфиги", callback_data=calls.MenuNavigation(to="configs").pack())],
+        [InlineKeyboardButton(text="━━━  УПРАВЛЕНИЕ  ━━━", callback_data="null_answer")],
+        [
+        InlineKeyboardButton(text="🚀 HoldBoost", callback_data="holdboost:menu"),
+        InlineKeyboardButton(text="⬆️ Группы поднятия", callback_data="bg:menu"),
+        ],
     ]
     
     kb = InlineKeyboardMarkup(inline_keyboard=rows)
