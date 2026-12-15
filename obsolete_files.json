@@ -36,5 +36,6 @@
   "tgbot/templates/release.py",
   "tgbot/templates/releases.py",
   "tgbot/templates/updates.py",
+  "modules/holdboost_module/requirements.txt",
   "updater.py"
 ]
