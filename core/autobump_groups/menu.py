@@ -10,7 +10,6 @@ from uuid import uuid4
 from urllib.parse import urlparse
 
 from aiogram import F, Router, types
-from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup
@@ -188,14 +187,6 @@ async def finish_manual_raise(progress, account, gid):
         logger.exception("Не удалось показать результат поднятия группы %s", gid)
     finally:
         _manual_running.pop(gid, None)
-
-
-@router.message(Command("bumpgroups"))
-async def command_menu(message: types.Message, state: FSMContext):
-    if not await auth_message(message, state):
-        return
-    await state.clear()
-    await show_main(message)
 
 
 @router.callback_query(F.data == "bg:menu")
