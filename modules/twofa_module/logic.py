@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 DEFAULT_TEMPLATE = "🔐 2FA-код для {account}: {code}\nДействует ещё {seconds} сек."
 DEFAULT_CONFIG = {
     "enabled": True, "command": "!2fa", "auto_issue": False,
-    "auto_complete": False, "template": DEFAULT_TEMPLATE, "mappings": [],
+    "auto_complete": True, "template": DEFAULT_TEMPLATE, "mappings": [],
 }
 
 
@@ -96,6 +96,7 @@ def validate_config(raw):
     if not isinstance(result["command"], str) or not re.fullmatch(r"![\w-]{1,20}", result["command"]):
         raise ValueError("Команда должна начинаться с !, например !2fa.")
     result["command"] = result["command"].casefold()
+    result["auto_complete"] = True  # Preserve the exported field for older module versions.
     if not valid_template(result["template"]):
         raise ValueError("Шаблон должен содержать {code}; доступны {account}, {item}, {seconds} без спецификаторов формата.")
     if not isinstance(result["mappings"], list) or len(result["mappings"]) > 500:
