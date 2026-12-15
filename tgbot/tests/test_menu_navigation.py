@@ -113,6 +113,54 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
             await self.nav.handle_update(handler, message().model_copy(update={"text": text}), {"state": self.state})
         self.assertEqual(handler.await_count, 3)
 
+    async def test_settings_text_is_deleted_after_dispatch_but_other_messages_stay(self):
+        from aiogram import F
+        from aiogram.filters import StateFilter
+
+        owner = self
+        class FakeSession(BaseSession):
+            async def close(self): pass
+            async def make_request(self, bot, method, timeout=None):
+                return await owner.request(bot, method)
+            async def stream_content(self, *args, **kwargs): yield b""
+
+        session = FakeSession()
+        bot = Bot(token="123456:fake", session=session)
+        session.middleware(self.nav)
+        dp = Dispatcher()
+        dp.message.outer_middleware(self.nav)
+        flows = ("Setup:name", "Setup:edit", "Setup:links",
+                 "HoldBoostSetup:boost_amount", "SettingsStates:waiting_for_user_agent")
+        handled = []
+
+        @dp.message(StateFilter(*flows), F.text)
+        async def handler(message, state):
+            handled.append(message.text)
+            await state.clear()
+            await message.answer("Подсказка")
+
+        state = dp.fsm.get_context(bot=bot, chat_id=1, user_id=1)
+        for i, flow in enumerate(flows, start=30):
+            with self.subTest(flow=flow):
+                self.requests.clear()
+                await state.set_state(flow)
+                await dp.feed_update(bot, Update(update_id=i, message=message(i)))
+                self.assertEqual([type(req) for req in self.requests], [SendMessage, DeleteMessage])
+                self.assertEqual(self.requests[-1].message_id, i)
+                self.assertIsNone(await state.get_state())
+        self.assertEqual(handled, ["Menu"] * len(flows))
+        self.requests.clear()
+        for i, flow in enumerate((None, "ActionsStates:waiting_for_chat_answer_message",
+                                  "SettingsStates:unhandled"), start=45):
+            await state.set_state(flow)
+            await dp.feed_update(bot, Update(update_id=i, message=message(i)))
+        self.assertEqual(self.requests, [])
+        self.fail_delete = True
+        await state.set_state(flows[0])
+        await dp.feed_update(bot, Update(update_id=60, message=message(60)))
+        self.assertIsNone(await state.get_state())
+        self.assertEqual([type(req) for req in self.requests], [SendMessage, DeleteMessage])
+
     async def test_start_interrupts_module_text_input_and_creates_fresh_menu(self):
         owner = self
         class FakeSession(BaseSession):
