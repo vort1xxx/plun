@@ -101,6 +101,7 @@ class BuyerNotificationsTests(unittest.IsolatedAsyncioTestCase):
         cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "PlayerokBot")
         fn = next(node for node in cls.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "_on_new_message")
         ns = {"NewMessageEvent": object, "escape": escape,
+              "is_bang_command": filters.is_bang_command,
               "log_text": lambda *args: "\n".join(args), "log_new_mess_kb": Mock(),
               "msg_account": Mock(), "msg_user_from_chat": Mock(), "msg_chat": Mock()}
         exec(compile(ast.Module(body=[fn], type_ignores=[]), "playerokbot.py", "exec"), ns)
@@ -131,11 +132,21 @@ class BuyerNotificationsTests(unittest.IsolatedAsyncioTestCase):
         await handler(bot, event("<текст> & ответ"))
         self.assertIn("&lt;текст&gt; &amp; ответ", bot.log_to_tg.call_args.args[0])
 
-    async def test_support_messages_are_not_filtered(self):
-        bot = self.bot()
-        await self.handler()(bot, event("!test", chat="support"))
-        bot.log_to_tg.assert_called_once()
-        bot.send_message.assert_not_called()
+    async def test_commands_in_support_and_system_chats_are_not_forwarded(self):
+        for chat in ("support", "system"):
+            with self.subTest(chat=chat):
+                bot = self.bot()
+                await self.handler()(bot, event("  !test", chat=chat))
+                bot.log_to_tg.assert_not_called()
+                bot.send_message.assert_not_called()
+
+    async def test_ordinary_support_and_system_messages_are_still_forwarded(self):
+        for chat in ("support", "system"):
+            with self.subTest(chat=chat):
+                bot = self.bot()
+                await self.handler()(bot, event("Уточнение по !test", chat=chat))
+                bot.log_to_tg.assert_called_once()
+                bot.send_message.assert_not_called()
 
 
 if __name__ == "__main__":
