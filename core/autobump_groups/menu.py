@@ -86,7 +86,7 @@ async def show_main(message, note=""):
         text += "\n\n" + escape(note)
     await message.answer(text, parse_mode="HTML", reply_markup=kb([
         b("⏸ Выключить" if config["enabled"] else "▶️ Включить", "toggle"),
-        b("➕ Создать", "create"), b("📂 Мои группы", "groups:0"),
+        b("📂 Мои группы", "groups:0"),
         b("⚙️ Настройки", "settings"),
         [InlineKeyboardButton(text="🏠 Главное меню", callback_data=calls.MenuNavigation(to="default").pack())],
     ]))
@@ -134,11 +134,10 @@ async def settings_menu(callback: types.CallbackQuery, state: FSMContext):
     await state.clear()
     text = "⚙️ <b>Настройки групп поднятия</b>\n\n" + escape(runtime_status(get_playerok_bot()))
     if builtin_enabled():
-        text += "\nОтключите обычное автоподнятие, чтобы запустить группы."
+        text += "\nЧтобы запустить группы, отключите обычное автоподнятие в главном меню бота."
     await callback.message.answer(text, parse_mode="HTML", reply_markup=kb([
         b("💾 Сохранить", "save"), b("📤 Выгрузить конфиг", "export"),
         b("📥 Загрузить конфиг", "import"), b("🧾 Скачать журнал", "logs"),
-        [InlineKeyboardButton(text="⚙️ Обычное поднятие", callback_data=calls.MenuNavigation(to="bump").pack())],
         b("⬅️ Назад", "menu"),
     ]))
 
