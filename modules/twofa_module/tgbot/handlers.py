@@ -56,18 +56,30 @@ def button(text, action):
 
 def keyboard(config):
     return InlineKeyboardMarkup(inline_keyboard=[
+        button(f"🔌 Выдача кодов: {'ВКЛ' if config['enabled'] else 'ВЫКЛ'}", "toggle:enabled"),
         button("➕ Привязать товар / заменить секрет", "add"),
         button("📋 Мои привязки", "list"),
+        button("⚙️ Настройки", "settings"),
+        [InlineKeyboardButton(text="🧩 Все модули", callback_data="mm:list:0")],
+    ])
+
+
+def settings_keyboard():
+    return InlineKeyboardMarkup(inline_keyboard=[
         button("✉️ Шаблон сообщения", "template"),
-        button("⌨️ Команда покупателя", "command"),
-        button(f"⚡ Автовыдача после оплаты: {'ВКЛ' if config['auto_issue'] else 'ВЫКЛ'}", "toggle:auto_issue"),
-        button(f"✅ Отмечать товар переданным: {'ВКЛ' if config['auto_complete'] else 'ВЫКЛ'}", "toggle:auto_complete"),
-        button(f"🔌 Выдача кодов: {'ВКЛ' if config['enabled'] else 'ВЫКЛ'}", "toggle:enabled"),
         button("💾 Сохранить конфиг", "save"),
         button("📤 Выгрузить конфиг", "export"),
         button("📥 Загрузить конфиг", "import"),
         button("🧾 Скачать журнал", "logs"),
+        button("↩️ В меню", "menu"),
     ])
+
+
+async def prompt(message, text, back="menu"):
+    # Inline markup lets MenuNavigation edit the active message instead of creating a new one.
+    await message.answer(text, parse_mode=None, reply_markup=InlineKeyboardMarkup(
+        inline_keyboard=[button("↩️ Отмена", back)],
+    ))
 
 
 async def show(message, note=""):
@@ -75,11 +87,17 @@ async def show(message, note=""):
     text = ("⚙️ <b>Выдача 2FA → Playerok</b>\n\n"
             f"Привязано товаров: <b>{len(config['mappings'])}</b>\n"
             f"Команда покупателя: <code>{escape(config['command'])}</code>\n"
-            "Код генерируется из TOTP-секрета привязанного аккаунта.\n"
             "Настройки сохраняются автоматически.")
     if note:
-        text += "\n\n" + note
+        text += "\n\n" + escape(note)
     await message.answer(text, parse_mode="HTML", reply_markup=keyboard(config))
+
+
+async def show_settings(message, note=""):
+    text = "⚙️ <b>Настройки выдачи 2FA</b>\n\nПосле отправки кода оплаченный товар отмечается переданным."
+    if note:
+        text += "\n\n" + escape(note)
+    await message.answer(text, parse_mode="HTML", reply_markup=settings_keyboard())
 
 
 async def resolve_item(raw):
@@ -120,27 +138,34 @@ async def callback_menu(callback: types.CallbackQuery, state: FSMContext):
     await show(callback.message)
 
 
-@router.callback_query(F.data.startswith("twofa:toggle:"))
-async def toggle(callback: types.CallbackQuery):
+@router.callback_query(F.data == "twofa:settings")
+async def settings_menu(callback: types.CallbackQuery, state: FSMContext):
     if not await check_callback(callback):
         return
-    key = callback.data.rsplit(":", 1)[-1]
-    if key not in ("enabled", "auto_issue", "auto_complete"):
+    await state.clear()
+    await show_settings(callback.message)
+
+
+@router.callback_query(F.data == "twofa:toggle:enabled")
+async def toggle(callback: types.CallbackQuery, state: FSMContext):
+    if not await check_callback(callback):
         return
+    await state.clear()
     with LOCK:
         config = get_config()
-        config[key] = not config[key]
+        config["enabled"] = not config["enabled"]
         save_config(config)
     await show(callback.message)
 
 
 @router.callback_query(F.data == "twofa:save")
-async def save(callback: types.CallbackQuery):
+async def save(callback: types.CallbackQuery, state: FSMContext):
     if not await check_callback(callback):
         return
+    await state.clear()
     with LOCK:
         save_config(get_config())
-    await show(callback.message, "✅ Настройки сохранены.")
+    await show_settings(callback.message, "✅ Настройки сохранены.")
 
 
 @router.callback_query(F.data == "twofa:add")
@@ -149,7 +174,7 @@ async def add(callback: types.CallbackQuery, state: FSMContext):
         return
     await state.clear()
     await state.set_state(Setup.item)
-    await callback.message.answer("Пришлите ссылку или ID вашего опубликованного товара Playerok.")
+    await prompt(callback.message, "Пришлите ссылку или ID вашего опубликованного товара Playerok.")
 
 
 @router.message(Setup.item, F.text)
@@ -158,81 +183,136 @@ async def item_entered(message: types.Message, state: FSMContext):
         return
     item = await resolve_item(message.text)
     if item is None:
-        return await message.answer("Товар не найден. Проверьте ссылку и запуск Playerok-бота.")
-    await state.update_data(item_id=str(item.id), item_name=str(item.name or item.id))
+        return await prompt(message, "Товар не найден. Проверьте ссылку и запуск Playerok-бота.")
+    name = str(item.name or item.id)
+    await state.update_data(item_id=str(item.id), item_name=name)
     await state.set_state(Setup.label)
-    await message.answer("Товар найден: " + str(item.name or item.id) + "\nВведите название аккаунта или логин (до 150 символов).")
+    await prompt(message, f"Товар найден: {name}\nВведите название аккаунта или логин (до 150 символов).")
+
+
+@router.callback_query(F.data.startswith("twofa:edit:"))
+async def edit_mapping(callback: types.CallbackQuery, state: FSMContext):
+    if not await check_callback(callback):
+        return
+    await state.clear()
+    expected = callback.data.rsplit(":", 1)[-1]
+    row = next((row for row in get_config()["mappings"] if token(row) == expected), None)
+    if row is None:
+        return await show(callback.message, "Список изменился. Откройте привязки заново.")
+    await state.update_data(item_id=row["item_id"], item_name=row["item_name"], edit_token=expected)
+    await state.set_state(Setup.label)
+    await prompt(callback.message, f"Товар: {row['item_name']}\nТекущий аккаунт: {row['label']}\n"
+                 "Введите новое название или «-», чтобы оставить прежнее.", "list")
 
 
 @router.message(Setup.label, F.text)
 async def label_entered(message: types.Message, state: FSMContext):
     if not await check_message(message, state):
         return
+    values = await state.get_data()
+    editing = bool(values.get("edit_token"))
+    back = "list" if editing else "menu"
     label = message.text.strip()
     if not 1 <= len(label) <= 150:
-        return await message.answer("Название аккаунта должно содержать от 1 до 150 символов.")
-    await state.update_data(label=label)
+        return await prompt(message, "Название аккаунта должно содержать от 1 до 150 символов.", back)
+    await state.update_data(label=None if editing and label == "-" else label)
     await state.set_state(Setup.secret)
-    await message.answer("Пришлите TOTP-секрет в Base32 или ссылку otpauth://totp/... из настройки аутентификатора. Нужен секрет, а не текущий шестизначный код.")
+    text = "Пришлите TOTP-секрет в Base32 или ссылку otpauth://totp/… Нужен секрет, а не шестизначный код."
+    if editing:
+        text += "\nОтправьте «-», чтобы оставить текущий секрет."
+    await prompt(message, text, back)
 
 
 @router.message(Setup.secret, F.text)
 async def secret_entered(message: types.Message, state: FSMContext):
     if not await check_message(message, state):
         return
+    values = await state.get_data()
+    editing = values.get("edit_token")
+    back = "list" if editing else "menu"
+    keep_secret = editing and message.text.strip() == "-"
     try:
-        parsed = parse_secret(message.text)
+        if not keep_secret:
+            parsed = parse_secret(message.text)
     except ValueError as exc:
-        return await message.answer(str(exc))
-    await state.update_data(secret=parsed["secret"], digits=parsed["digits"], period=parsed["period"], algorithm=parsed["algorithm"])
+        return await prompt(message, str(exc), back)
+
     try:
         await message.delete()
     except Exception:
         pass
-    await state.set_state(Setup.hours)
-    await message.answer("Секрет принят. Сколько часов после оплаты покупатель сможет запрашивать код? Введите целое число; 0 — без ограничения срока.")
 
-
-@router.message(Setup.hours, F.text)
-async def hours_entered(message: types.Message, state: FSMContext):
-    if not await check_message(message, state):
-        return
-    try:
-        hours = int(message.text.strip())
-        if not 0 <= hours <= 87600:
-            raise ValueError
-    except ValueError:
-        return await message.answer("Введите число часов от 0 до 87600.")
-    values = await state.get_data()
-    values["access_hours"] = hours
+    stale = False
     try:
         with LOCK:
             config = get_config()
-            config["mappings"] = [row for row in config["mappings"] if row["item_id"] != values["item_id"]] + [values]
-            save_config(config)
+            mappings = config["mappings"]
+            index = next((i for i, row in enumerate(mappings) if row["item_id"] == values["item_id"]), None)
+            old = mappings[index] if index is not None else None
+            if editing and (old is None or token(old) != editing):
+                stale = True
+            else:
+                row = {key: values[key] for key in ("item_id", "item_name", "label")}
+                if row["label"] is None:
+                    row["label"] = old["label"]
+                credentials = old if keep_secret else parsed
+                row.update({key: credentials[key] for key in ("secret", "digits", "period", "algorithm")})
+                row["access_hours"] = 0 if old is None else old["access_hours"]
+                if index is None:
+                    mappings.append(row)
+                else:
+                    mappings[index] = row
+                save_config(config)
     except (ValueError, OSError) as exc:
         logger.error("Ошибка сохранения привязки: error=%s", type(exc).__name__)
-        return await message.answer("Не удалось сохранить привязку. Проверьте настройки и доступ к файлам модуля.")
+        return await prompt(message, "Не удалось сохранить привязку. Проверьте настройки и попробуйте снова.", back)
+
     await state.clear()
+    if stale:
+        return await show(message, "Привязка изменилась. Откройте список заново.")
     logger.info("Привязка сохранена: item=%s", values["item_id"])
-    await show(message, "✅ Привязка сохранена. Секрет не отображается в списке.")
+    if editing:
+        await show_mappings(message, note="✅ Привязка обновлена.")
+    else:
+        await show(message, "✅ Привязка сохранена.")
 
 
-@router.callback_query(F.data == "twofa:list")
-async def list_mappings(callback: types.CallbackQuery):
-    if not await check_callback(callback):
-        return
+async def show_mappings(message, page=0, note=""):
     mappings = get_config()["mappings"]
     if not mappings:
-        return await show(callback.message, "Привязок пока нет.")
-    for start in range(0, len(mappings), 5):
-        lines, buttons = ["📋 <b>Привязки товаров</b>"], []
-        for index, mapping in enumerate(mappings[start:start + 5], start=start):
-            duration = f"{mapping['access_hours']} ч." if mapping["access_hours"] else "без ограничения"
-            lines.append(f"\n{index + 1}. <b>{escape(mapping['item_name'][:100])}</b>\nАккаунт: {escape(mapping['label'][:80])}\nДоступ: {duration}; код: {mapping['digits']} цифр / {mapping['period']} сек.\nID: <code>{escape(mapping['item_id'])}</code>")
-            buttons.append(button(f"🗑 Удалить {index + 1}", "delete:" + token(mapping)))
-        buttons.append(button("↩️ В меню", "menu"))
-        await callback.message.answer("\n".join(lines), parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+        return await show(message, note or "Привязок пока нет.")
+    page = max(0, min(page, (len(mappings) - 1) // 5))
+    start = page * 5
+    lines, buttons = ["📋 <b>Мои привязки</b>"], []
+    if note:
+        lines.append(escape(note))
+    for index, mapping in enumerate(mappings[start:start + 5], start=start + 1):
+        duration = f"{mapping['access_hours']} ч." if mapping["access_hours"] else "без ограничения"
+        lines.append(f"\n{index}. <b>{escape(mapping['item_name'][:100])}</b>\n"
+                     f"Аккаунт: {escape(mapping['label'][:80])}\n"
+                     f"Доступ: {duration}; код: {mapping['digits']} цифр / {mapping['period']} сек.\n"
+                     f"ID: <code>{escape(mapping['item_id'])}</code>")
+        expected = token(mapping)
+        buttons.append(button(f"✏️ Редактировать {index}", "edit:" + expected)
+                       + button(f"🗑 Удалить {index}", "delete:" + expected))
+    pages = []
+    if page > 0:
+        pages += button("◀️", f"list:{page - 1}")
+    if start + 5 < len(mappings):
+        pages += button("▶️", f"list:{page + 1}")
+    if pages:
+        buttons.append(pages)
+    buttons.append(button("↩️ В меню", "menu"))
+    await message.answer("\n".join(lines), parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+
+
+@router.callback_query(F.data.regexp(r"^twofa:list(?::[0-9]{1,3})?$"))
+async def list_mappings(callback: types.CallbackQuery, state: FSMContext):
+    if not await check_callback(callback):
+        return
+    await state.clear()
+    page = int(callback.data.split(":")[2]) if callback.data.count(":") == 2 else 0
+    await show_mappings(callback.message, page)
 
 
 @router.callback_query(F.data.startswith("twofa:delete:"))
@@ -246,7 +326,7 @@ async def delete_mapping(callback: types.CallbackQuery):
         if row is not None:
             config["mappings"].remove(row)
             save_config(config)
-    await show(callback.message, "Привязка удалена, выдача для неё прекращена." if row else "Список изменился. Откройте привязки заново.")
+    await show_mappings(callback.message, note="Привязка удалена." if row else "Список изменился.")
 
 
 @router.callback_query(F.data == "twofa:template")
@@ -255,7 +335,7 @@ async def template_prompt(callback: types.CallbackQuery, state: FSMContext):
         return
     await state.clear()
     await state.set_state(Setup.template)
-    await callback.message.answer("Введите шаблон. Обязательно {code}, также доступны {account}, {item}, {seconds}.\nТекущий:\n" + get_config()["template"])
+    await prompt(callback.message, "Введите шаблон. Обязательно {code}, также доступны {account}, {item}, {seconds}.\nТекущий:\n" + get_config()["template"], "settings")
 
 
 @router.message(Setup.template, F.text)
@@ -264,37 +344,13 @@ async def template_entered(message: types.Message, state: FSMContext):
         return
     template = message.text.strip()
     if not valid_template(template):
-        return await message.answer("Нужен {code}. Разрешены {account}, {item}, {seconds}, длина до 2000 символов, без спецификаторов формата.")
+        return await prompt(message, "Нужен {code}. Разрешены {account}, {item}, {seconds}, длина до 2000 символов, без спецификаторов формата.", "settings")
     with LOCK:
         config = get_config()
         config["template"] = template
         save_config(config)
     await state.clear()
-    await show(message, "✅ Шаблон сохранён.")
-
-
-@router.callback_query(F.data == "twofa:command")
-async def command_prompt(callback: types.CallbackQuery, state: FSMContext):
-    if not await check_callback(callback):
-        return
-    await state.clear()
-    await state.set_state(Setup.command)
-    await callback.message.answer("Введите команду, например !2fa. Команда !код также используется KOSell: для совместной работы выберите отдельную команду.")
-
-
-@router.message(Setup.command, F.text)
-async def command_entered(message: types.Message, state: FSMContext):
-    if not await check_message(message, state):
-        return
-    try:
-        with LOCK:
-            config = get_config()
-            config["command"] = message.text.strip()
-            save_config(config)
-    except ValueError as exc:
-        return await message.answer(str(exc))
-    await state.clear()
-    await show(message, "✅ Команда сохранена.")
+    await show_settings(message, "✅ Шаблон сохранён.")
 
 
 @router.callback_query(F.data == "twofa:export")
@@ -312,7 +368,7 @@ async def import_prompt(callback: types.CallbackQuery, state: FSMContext):
         return
     await state.clear()
     await state.set_state(Setup.import_config)
-    await callback.message.answer("Пришлите twofa_config.json. Текущие настройки и привязки будут заменены.")
+    await prompt(callback.message, "Пришлите twofa_config.json. Текущие настройки и привязки будут заменены.", "settings")
 
 
 @router.message(Setup.import_config, F.document)
@@ -320,7 +376,7 @@ async def import_file(message: types.Message, state: FSMContext):
     if not await check_message(message, state):
         return
     if message.document.file_size and message.document.file_size > 1_000_000:
-        return await message.answer("Максимальный размер файла — 1 МБ.")
+        return await prompt(message, "Максимальный размер файла — 1 МБ.", "settings")
     try:
         file = await message.bot.get_file(message.document.file_id)
         buffer = BytesIO()
@@ -333,14 +389,14 @@ async def import_file(message: types.Message, state: FSMContext):
         config = validate_config(payload.get("config"))
         save_config(config)
     except (ValueError, TypeError, OSError):
-        return await message.answer("Не удалось загрузить конфиг. Проверьте формат, секреты, настройки и доступ к файлам.")
+        return await prompt(message, "Не удалось загрузить конфиг. Проверьте формат, секреты, настройки и доступ к файлам.", "settings")
     await state.clear()
     try:
         await message.delete()
     except Exception:
         pass
     logger.info("Импортировано привязок: %s", len(config["mappings"]))
-    await show(message, "✅ Конфигурация загружена.")
+    await show_settings(message, "✅ Конфигурация загружена.")
 
 
 @router.callback_query(F.data == "twofa:logs")
