@@ -64,6 +64,7 @@ class CodeTests(unittest.TestCase):
                 return self
             def startswith(self, value):
                 return self
+            regexp = startswith
 
         class Router:
             def __init__(self):
@@ -99,9 +100,14 @@ class CodeTests(unittest.TestCase):
         with patch.dict(sys.modules, overrides):
             menu = load("tgbot.handlers", "tgbot/handlers.py")
             registered = {function.__name__ for function in menu.router.handlers}
-            self.assertTrue({"menu", "add", "secret_entered", "hours_entered", "toggle", "delete_mapping", "import_file", "export_config", "logs"} <= registered)
+            self.assertTrue({"menu", "add", "secret_entered", "edit_mapping", "settings_menu", "toggle", "delete_mapping", "import_file", "export_config", "logs"} <= registered)
             keyboard = menu.keyboard(logic.DEFAULT_CONFIG)
-            self.assertEqual(len(keyboard.inline_keyboard), 11)
+            self.assertEqual([row[0].callback_data for row in keyboard.inline_keyboard], [
+                "twofa:toggle:enabled", "twofa:add", "twofa:list", "twofa:settings", "mm:list:0",
+            ])
+            self.assertEqual([row[0].callback_data for row in menu.settings_keyboard().inline_keyboard], [
+                "twofa:template", "twofa:save", "twofa:export", "twofa:import", "twofa:logs", "twofa:menu",
+            ])
             for row in keyboard.inline_keyboard:
                 self.assertLessEqual(len(row[0].callback_data.encode()), 64)
 
@@ -173,7 +179,7 @@ class DeliveryTests(unittest.TestCase):
         self.command()
         self.assertIn("123456", self.bot.account.send_message.call_args.kwargs["text"])
         self.assertNotIn(SECRET, (Path(self.temp.name) / "module_data" / "deals.json").read_text())
-        self.bot.account.update_deal.assert_not_called()
+        self.bot.account.update_deal.assert_called_once_with("deal", Status.SENT)
 
     def test_wrong_buyer_and_chat_never_receive_code(self):
         self.register()
@@ -218,10 +224,17 @@ class DeliveryTests(unittest.TestCase):
         self.bot.account.send_message.assert_called_once()
 
     def test_auto_issue_and_confirmation_only_after_send(self):
-        self.config.update(auto_issue=True, auto_complete=True)
+        self.config.update(auto_issue=True, auto_complete=False)
         storage.save_config(self.config)
         handlers.register_deal(self.bot, self.event)
         self.bot.account.update_deal.assert_called_once_with("deal", Status.SENT)
+
+    def test_already_sent_is_not_marked_again(self):
+        self.register()
+        self.deal.status = Status.SENT
+        self.command()
+        self.bot.account.send_message.assert_called_once()
+        self.bot.account.update_deal.assert_not_called()
 
     def test_failed_send_never_confirms(self):
         self.config.update(auto_issue=True, auto_complete=True)
