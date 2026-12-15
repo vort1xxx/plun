@@ -13,7 +13,10 @@ from aiogram.methods import (
     DeleteMessage, EditMessageMedia, EditMessageReplyMarkup, EditMessageText,
     SendMessage, SendPhoto,
 )
-from aiogram.types import CallbackQuery, InaccessibleMessage, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Message
+from aiogram.types import (
+    CallbackQuery, InaccessibleMessage, InlineKeyboardButton, InlineKeyboardMarkup,
+    InputMediaPhoto, KeyboardButton, Message, ReplyKeyboardMarkup,
+)
 
 logger = logging.getLogger("universal.telegram.navigation")
 _navigation = ContextVar("menu_navigation", default=None)
@@ -29,11 +32,14 @@ SETTINGS_INPUT_GROUPS = frozenset({
     "DataReplacementStates", "SystemStates", "Setup", "HoldBoostSetup",
 })
 INPUT_MENU_COMMANDS = frozenset({"/start", "/restart", "/holdboost", "/twofa"})
+HOLDBOOST_SHORTCUT = "🚀 HoldBoost"
+BUMP_GROUPS_SHORTCUT = "⬆️ Группы поднятия"
+MENU_SHORTCUTS = frozenset({HOLDBOOST_SHORTCUT, BUMP_GROUPS_SHORTCUT})
 
 
 def is_settings_input(event, raw_state):
     if (not isinstance(event, Message) or not event.text or not event.from_user
-            or event.from_user.is_bot or not raw_state):
+            or event.from_user.is_bot or not raw_state or event.text in MENU_SHORTCUTS):
         return False
     group, separator, field = raw_state.rpartition(":")
     if not separator or group not in SETTINGS_INPUT_GROUPS:
@@ -60,6 +66,7 @@ class Navigation:
 class MenuNavigation(BaseMiddleware, BaseRequestMiddleware):
     def __init__(self):
         self.menus = {}
+        self.shortcut_messages = {}
         self.locks = {}
 
     async def __call__(self, handler, event, data):
@@ -237,6 +244,32 @@ class MenuNavigation(BaseMiddleware, BaseRequestMiddleware):
             if current.state:
                 await current.state.update_data(accent_message_id=result.message_id)
         return result
+
+
+async def show_shortcut_keyboard(message):
+    if message.chat.type != "private":
+        return
+    # Telegram requires a separate SendMessage for a reply keyboard: the
+    # editable dashboard still has its own inline keyboard.
+    sent = await message.answer(
+        "Быстрые разделы",
+        reply_markup=ReplyKeyboardMarkup(
+            keyboard=[[KeyboardButton(text=HOLDBOOST_SHORTCUT), KeyboardButton(text=BUMP_GROUPS_SHORTCUT)]],
+            resize_keyboard=True,
+            is_persistent=True,
+        ),
+    )
+    current = _navigation.get()
+    if current is None:
+        return
+    messages = current.owner.shortcut_messages
+    previous = messages.get(current.key)
+    messages[current.key] = sent.message_id
+    if previous and previous != sent.message_id:
+        try:
+            await message.bot(DeleteMessage(chat_id=message.chat.id, message_id=previous))
+        except TelegramAPIError:
+            logger.debug("Не удалось удалить старое сообщение с быстрыми разделами")
 
 
 async def new_main_menu(state, bot):
