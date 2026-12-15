@@ -13,7 +13,7 @@ from aiogram.methods import (
     DeleteMessage, EditMessageMedia, EditMessageReplyMarkup, EditMessageText,
     SendMessage, SendPhoto,
 )
-from aiogram.types import CallbackQuery, InaccessibleMessage, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
+from aiogram.types import CallbackQuery, InaccessibleMessage, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Message
 
 logger = logging.getLogger("universal.telegram.navigation")
 _navigation = ContextVar("menu_navigation", default=None)
@@ -21,6 +21,27 @@ REMOVED_COMMANDS = frozenset({
     "modulesmenu", "bumpgroups", "reports", "profit", "profitreport", "deals",
     "deals_data", "deals_report", "boost", "holdboost_import",
 })
+
+
+SETTINGS_INPUT_GROUPS = frozenset({
+    "SettingsStates", "MessagesStates", "RestoreItemsStates", "CompleteDealsStates",
+    "BumpItemsStates", "CustomCommandsStates", "AutoDeliveriesStates",
+    "DataReplacementStates", "SystemStates", "Setup", "HoldBoostSetup",
+})
+INPUT_MENU_COMMANDS = frozenset({"/start", "/restart", "/holdboost", "/twofa"})
+
+
+def is_settings_input(event, raw_state):
+    if (not isinstance(event, Message) or not event.text or not event.from_user
+            or event.from_user.is_bot or not raw_state):
+        return False
+    group, separator, field = raw_state.rpartition(":")
+    if not separator or group not in SETTINGS_INPUT_GROUPS:
+        return False
+    if group == "SystemStates" and field == "waiting_for_password":
+        return False  # Login is not a settings edit.
+    command = event.text.lstrip().split(maxsplit=1)
+    return not command or command[0].split("@", 1)[0].lower() not in INPUT_MENU_COMMANDS
 
 
 @dataclass
@@ -32,6 +53,8 @@ class Navigation:
     task: object
     modules_back: bool = False
     owner: object = None
+    input_message_id: int | None = None
+    input_deleted: bool = False
 
 
 class MenuNavigation(BaseMiddleware, BaseRequestMiddleware):
@@ -75,12 +98,20 @@ class MenuNavigation(BaseMiddleware, BaseRequestMiddleware):
                 message_id = message.message_id
             current = Navigation(key, message_id, previous or message, state, asyncio.current_task(),
                                  isinstance(event, CallbackQuery) and (event.data or "").startswith("mm:open:"), self)
+            if is_settings_input(event, data.get("raw_state")):
+                current.input_message_id = message.message_id
             token = _navigation.set(current)
             try:
                 result = await handler(event, data)
                 if isinstance(event, CallbackQuery) and result is UNHANDLED:
                     await self.answer_safely(event, "Эта кнопка устарела. Откройте меню через /start.")
                     return None
+                if (result is not UNHANDLED and current.input_message_id is not None
+                        and not current.input_deleted and (bot := data.get("bot")) is not None):
+                    try:
+                        await bot(DeleteMessage(chat_id=message.chat.id, message_id=current.input_message_id))
+                    except TelegramAPIError:
+                        logger.debug("Не удалось удалить сообщение с вводом настроек")
                 return result
             except Exception:
                 if not isinstance(event, CallbackQuery):
@@ -124,6 +155,8 @@ class MenuNavigation(BaseMiddleware, BaseRequestMiddleware):
 
         if isinstance(method, DeleteMessage):
             result = await make_request(bot, method)
+            if result and method.message_id == current.input_message_id:
+                current.input_deleted = True
             if method.message_id == current.message_id:
                 self.menus.pop(current.key, None)
                 current.message_id = None
