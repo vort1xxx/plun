@@ -63,7 +63,7 @@ def issue(plbot, deal_id):
             current["issued"] = True
             save_state(state)
         logger.info("Код выдан: deal=%s chat=%s", deal_id, grant["chat_id"])
-        if config["auto_complete"] and live.status in {ItemDealStatuses.PAID, ItemDealStatuses.PENDING}:
+        if live.status in {ItemDealStatuses.PAID, ItemDealStatuses.PENDING}:
             try:
                 plbot.account.update_deal(deal_id, ItemDealStatuses.SENT)
                 logger.info("Сделка отмечена SENT: deal=%s", deal_id)
