@@ -430,7 +430,7 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
         def actions():
             return {button.callback_data for row in source.answer.call_args.kwargs["reply_markup"].inline_keyboard for button in row}
         await namespace["show_main"](source)
-        self.assertEqual(actions(), {"bg:toggle", "bg:create", "bg:groups:0", "bg:settings", "home"})
+        self.assertEqual(actions(), {"bg:toggle", "bg:groups:0", "bg:settings", "home"})
         await namespace["show_group"](source, "group")
         self.assertEqual(actions(), {"bg:gt:group", "bg:add:group", "bg:raise:group", "bg:settings:group", "bg:groups:0"})
         self.assertNotIn("Частота", source.answer.call_args.args[0])
