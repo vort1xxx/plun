@@ -5,15 +5,16 @@ import importlib.util
 from pathlib import Path
 import sys
 import unittest
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from aiogram import Bot, Dispatcher, Router
+from aiogram import Bot, Dispatcher, F, Router, types
 from aiogram.filters import Command
 from aiogram.client.session.base import BaseSession
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.dispatcher.event.bases import UNHANDLED
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.methods import DeleteMessage, EditMessageReplyMarkup, EditMessageText, SendMessage, SendPhoto
-from aiogram.types import CallbackQuery, Chat, InlineKeyboardButton, InlineKeyboardMarkup, Message, ReplyParameters, Update, User
+from aiogram.types import CallbackQuery, Chat, InlineKeyboardButton, InlineKeyboardMarkup, Message, ReplyKeyboardMarkup, ReplyParameters, Update, User
 
 spec = importlib.util.spec_from_file_location("menu_navigation", Path(__file__).parents[1] / "menu_navigation.py")
 navigation = importlib.util.module_from_spec(spec)
@@ -161,7 +162,7 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await state.get_state())
         self.assertEqual([type(req) for req in self.requests], [SendMessage, DeleteMessage])
 
-    async def test_start_interrupts_module_text_input_and_creates_fresh_menu(self):
+    async def test_start_and_bottom_keyboard_interrupt_module_text_input(self):
         owner = self
         class FakeSession(BaseSession):
             async def close(self): pass
@@ -176,33 +177,77 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
         session.middleware(self.nav)
         source = Path(__file__).parents[1] / "handlers/commands.py"
         tree = ast.parse(source.read_text(encoding="utf-8"))
-        fn = next(node for node in tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "handler_start")
-        fn.decorator_list = []
+        names = {"handler_start", "open_holdboost", "open_shortcut"}
+        handlers = [node for node in tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name in names]
+        for handler in handlers:
+            handler.decorator_list = []
         async def show(state, message, text, reply_markup):
             return await message.answer(text, reply_markup=reply_markup)
-        namespace = {"types": SimpleNamespace(Message=Message), "FSMContext": object,
+        namespace = {"types": types, "FSMContext": object,
                      "sett": SimpleNamespace(get=lambda name: {"telegram": {"bot": {"signed_users": [1]}}}),
                      "templ": SimpleNamespace(menu_text=lambda: "Home", menu_kb=lambda: KEYBOARD),
                      "new_main_menu": navigation.new_main_menu, "throw_float_message": show,
-                     "do_auth": AsyncMock()}
-        exec(compile(ast.Module(body=[fn], type_ignores=[]), str(source), "exec"), namespace)
+                     "show_shortcut_keyboard": navigation.show_shortcut_keyboard,
+                     "BUMP_GROUPS_SHORTCUT": navigation.BUMP_GROUPS_SHORTCUT, "UNHANDLED": UNHANDLED,
+                     "TelegramAPIError": TelegramAPIError, "do_auth": AsyncMock()}
+        exec(compile(ast.Module(body=handlers, type_ignores=[]), str(source), "exec"), namespace)
         commands = Router()
-        commands.message.register(namespace[fn.name], Command("start"))
+        commands.message.register(namespace["handler_start"], Command("start"))
+        commands.message.register(namespace["open_shortcut"], F.chat.type == "private",
+                                  F.text.in_(navigation.MENU_SHORTCUTS))
         module = Router()
         module_input = AsyncMock()
         async def accept_text(message):
             await module_input(message)
         module.message.register(accept_text)
+        hb = Router()
+        async def holdboost(message, state):
+            assert message.from_user.id == 1
+            assert await state.get_state() is None
+            await message.answer("HoldBoost", reply_markup=KEYBOARD)
+        hb.message.register(holdboost, Command("holdboost"))
+        async def show_groups(message):
+            await message.answer("Bump groups", reply_markup=KEYBOARD)
+        registry = ModuleType("core.modules")
+        registry.get_modules = lambda: [SimpleNamespace(_dir_name="holdboost_module", telegram_bot_routers=[hb])]
+        group_menu = ModuleType("core.autobump_groups.menu")
+        group_menu.show_main = show_groups
         dp.include_routers(commands, module)
         state = dp.fsm.get_context(bot=bot, chat_id=1, user_id=1)
         self.nav.menus[(1, None)] = message(7, bot=True)
-        await state.set_state("module:waiting_for_text")
+        await state.set_state("HoldBoostSetup:msg_text")
         try:
             start = message().model_copy(update={"text": "/start"})
             await dp.feed_update(bot, Update(update_id=1, message=start))
             module_input.assert_not_awaited()
             self.assertIsNone(await state.get_state())
-            self.assertEqual([type(req) for req in self.requests], [DeleteMessage, SendMessage])
+            self.assertEqual([type(req) for req in self.requests], [DeleteMessage, SendMessage, SendMessage])
+            kb = self.requests[1].reply_markup
+            self.assertIsInstance(kb, ReplyKeyboardMarkup)
+            self.assertTrue(kb.is_persistent)
+            self.assertEqual([key.text for key in kb.keyboard[0]],
+                             [navigation.HOLDBOOST_SHORTCUT, navigation.BUMP_GROUPS_SHORTCUT])
+            self.assertIsInstance(self.requests[2].reply_markup, InlineKeyboardMarkup)
+
+            with patch.dict(sys.modules, {"core.modules": registry, "core.autobump_groups.menu": group_menu}):
+                for mid, (label, title) in enumerate(zip(kb.keyboard[0], ("HoldBoost", "Bump groups")), 20):
+                    await state.set_state("HoldBoostSetup:msg_text")
+                    event = message(mid).model_copy(update={"text": label.text})
+                    await dp.feed_update(bot, Update(update_id=mid, message=event))
+                    edit, remove = self.requests[-2:]
+                    self.assertIsInstance(edit, EditMessageText)
+                    self.assertEqual(edit.text, title)
+                    self.assertIsInstance(remove, DeleteMessage)
+                    self.assertEqual(remove.message_id, mid)
+                    self.assertIsNone(await state.get_state())
+                anonymous = message(22).model_copy(update={
+                    "text": navigation.HOLDBOOST_SHORTCUT,
+                    "from_user": User(id=2, is_bot=False, first_name="Other"),
+                })
+                await dp.feed_update(bot, Update(update_id=22, message=anonymous))
+                namespace["do_auth"].assert_awaited_once()
+                self.assertEqual(len([req for req in self.requests if isinstance(req, EditMessageText)]), 2)
+                module_input.assert_not_awaited()
         finally:
             await dp.storage.close()
             await session.close()
