@@ -99,11 +99,11 @@ class HoldBoostMenuTests(unittest.IsolatedAsyncioTestCase):
     def actions(self, response):
         return [b.callback_data for row in response.reply_markup.inline_keyboard for b in row]
 
-    async def test_shortcuts_at_bottom_and_menu_routes_to_settings(self):
+    async def test_dashboard_has_no_inline_shortcuts_and_holdboost_routes_to_settings(self):
         menu = self.main.menu_kb().inline_keyboard
-        self.assertEqual([b.callback_data for b in menu[-1]], ["holdboost:menu", "bg:menu"])
-        self.assertEqual(sum(b.callback_data == "bg:menu" for row in menu for b in row), 1)
-        home = await self.click(menu[-1][0].callback_data)
+        actions = {b.callback_data for row in menu for b in row}
+        self.assertFalse({"holdboost:menu", "bg:menu"} & actions)
+        home = await self.click("holdboost:menu")
         self.assertEqual(self.actions(home), [
             "holdboost:add", "holdboost:list", "holdboost:settings", "mennav:default",
         ])
