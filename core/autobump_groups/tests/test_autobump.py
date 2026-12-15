@@ -448,6 +448,18 @@ class ScheduleTests(unittest.TestCase):
                 asyncio.run(menu.items(callback))
                 self.assertIn(f'позиция: {expected}\n', callback.message.answer.call_args.args[0])
 
+            asyncio.run(menu.show_main(callback.message))
+            rows = callback.message.answer.call_args.kwargs['reply_markup'].inline_keyboard
+            self.assertEqual([b.callback_data for row in rows for b in row], [
+                'bg:toggle', 'bg:groups:0', 'bg:settings', 'menu:default',
+            ])
+            with patch.object(menu, 'runtime_status', return_value='Планировщик на паузе'), \
+                    patch.object(menu, 'builtin_enabled', return_value=True):
+                asyncio.run(menu.settings_menu(callback, state))
+            rows = callback.message.answer.call_args.kwargs['reply_markup'].inline_keyboard
+            self.assertNotIn('menu:bump', [b.callback_data for row in rows for b in row])
+            self.assertIn('отключите обычное автоподнятие', callback.message.answer.call_args.args[0])
+
             # Input screens and cancellation must stay in the same menu lifecycle.
             state.clear.reset_mock()
             state.set_state = AsyncMock()
@@ -458,6 +470,8 @@ class ScheduleTests(unittest.TestCase):
             self.assertEqual(rows[0][0].callback_data, 'bg:groups:0')
             callback.data = 'bg:groups:0'
             asyncio.run(menu.groups(callback, state))
+            rows = callback.message.answer.call_args.kwargs['reply_markup'].inline_keyboard
+            self.assertIn('bg:create', [b.callback_data for row in rows for b in row])
             self.assertEqual(state.clear.await_count, 2)
 
             callback.data = f'bg:raise:{self.group["id"]}'
