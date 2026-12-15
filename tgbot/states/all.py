@@ -12,7 +12,6 @@ class SystemStates(StatesGroup):
 
 
 class ActionsStates(StatesGroup):
-    waiting_for_chats_search_value = State()
     waiting_for_fast_answer_message = State()
     waiting_for_chat_answer_message = State()
 
@@ -93,7 +92,6 @@ class CustomCommandsStates(StatesGroup):
 
 class AutoDeliveriesStates(StatesGroup):
     waiting_for_new_auto_delivery_items = State()
-    waiting_for_new_auto_delivery_piece = State()
     waiting_for_new_auto_delivery_message = State()
     waiting_for_new_auto_delivery_goods = State()
     
