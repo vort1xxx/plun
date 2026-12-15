@@ -65,7 +65,7 @@ from .msg_types import (
     msg_deal,
     msg_chat
 )
-from .notification_filter import BuyerNotificationFilter
+from .notification_filter import BuyerNotificationFilter, is_bang_command
 
 
 logger = getLogger("universal.playerok")
@@ -1083,8 +1083,10 @@ class PlayerokBot:
             return
 
         is_support_chat = event.chat.id in (self.account.system_chat_id, self.account.support_chat_id)
-        suppress_notification = not is_support_chat and await self.notification_filter.should_suppress(
-            event, self.account, self.cached_orders
+        suppress_notification = is_bang_command(event.message.text) or (
+            not is_support_chat and await self.notification_filter.should_suppress(
+                event, self.account, self.cached_orders
+            )
         )
         notifications = self.config["playerok"]["notifications"]
         event_name = "new_system_message" if is_support_chat else "new_user_message"
