@@ -1,6 +1,10 @@
 import logging
 import time
+from decimal import Decimal, InvalidOperation
 from threading import Event, Lock, Thread
+from urllib.parse import urlsplit
+
+import requests
 
 from playerokapi.enums import ItemStatuses, PriorityTypes
 from settings import Settings as MainSettings
@@ -57,6 +61,66 @@ def record(item_id, **values):
         save_state(state)
 
 
+def holdboost_settings():
+    # Keep one source of truth for the API key used to fulfil HoldBoost orders.
+    from modules.holdboost_module.settings import Settings
+    return (Settings.get("config") or {}).get("holdboost", {})
+
+
+def holdboost_read(base, key, path):
+    response = requests.get(
+        base + path, headers={"X-API-Key": key, "Accept": "application/json"},
+        timeout=(3, 5), allow_redirects=False,
+    )
+    if response.status_code != 200:
+        raise ValueError("HoldBoost did not return HTTP 200")
+    payload = response.json()
+    for _ in range(3):
+        if not isinstance(payload, dict) or payload.get("success") is False or payload.get("error"):
+            raise ValueError("HoldBoost returned an invalid response")
+        field = next((name for name in ("data", "result") if name in payload), None)
+        if field is None:
+            return payload
+        payload = payload[field]
+    raise ValueError("HoldBoost returned an invalid response envelope")
+
+
+def holdboost_number(value, integer=False):
+    if isinstance(value, bool) or not isinstance(value, (int, float, str, Decimal)):
+        raise ValueError("HoldBoost number is missing")
+    number = Decimal(str(value))
+    if not number.is_finite() or number < 0 or (integer and number != number.to_integral_value()):
+        raise ValueError("HoldBoost number is invalid")
+    return number
+
+
+def holdboost_skip_reason():
+    """Return a skip reason unless the API funds and both stock counts pass."""
+    try:
+        config = holdboost_settings()
+        key = str(config.get("api_key") or "").strip()
+        if not key:
+            return "holdboost_no_key"
+        base = str(config.get("base_url") or "").strip().rstrip("/")
+        url = urlsplit(base)
+        if url.scheme != "https" or not url.hostname or url.username is not None or url.query or url.fragment:
+            raise ValueError("Invalid HoldBoost API address")
+        profile = holdboost_read(base, key, "/v1/external/profile")
+        # apiBalance is spendable by API keys; the site's general balance can be higher.
+        if holdboost_number(profile.get("apiBalance")) < 100:
+            return "holdboost_balance"
+        stock = holdboost_read(base, key, "/v1/external/stock")
+        month1 = holdboost_number(stock.get("month1"), integer=True)
+        month3 = holdboost_number(stock.get("month3"), integer=True)
+        if min(month1, month3) < 20:
+            return "holdboost_stock"
+        return None
+    except (requests.RequestException, ValueError, InvalidOperation, OSError, TypeError, AttributeError, ImportError) as exc:
+        # Never log credentials, request details, or the API response body.
+        logger.warning("Поднятие пропущено: проверка HoldBoost не удалась (%s)", type(exc).__name__)
+        return "holdboost_unavailable"
+
+
 def process_item(account, group, row, now=None, manual=False):
     clock = time.time if now is None else lambda: now
     timestamp = clock()
@@ -109,6 +173,12 @@ def process_item(account, group, row, now=None, manual=False):
         record(item_id, result="no_priority", position=position)
         return
     time.sleep(1)
+    # This gate only covers scheduled raises, and runs before any paid request.
+    if not manual and "boost" in group["name"].casefold():
+        reason = holdboost_skip_reason()
+        if reason is not None:
+            record(item_id, result=reason, error="")
+            return
     with LOCK:
         current = group_current(group["id"], item_id, manual)
         if current is None or current != group:

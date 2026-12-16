@@ -398,6 +398,10 @@ async def links_entered(message: types.Message, state: FSMContext):
 RESULTS = {"default_priority": "обычный приоритет — пропущен, как в боте", "scheduled": "ожидает проверки", "checking": "проверяется", "raised": "поднят", "position_ok": "позиция подходит",
            "unknown_position": "позиция неизвестна", "no_priority": "нет доступного статуса поднятия", "outside_window": "время проверки закончилось", "inactive": "не опубликован",
            "not_owned": "не найден / другой владелец", "uncertain": "требуется проверить списание", "attempting": "запрос отправлен",
+           "holdboost_no_key": "не настроен API-ключ HoldBoost",
+           "holdboost_balance": "баланс HoldBoost для API ниже 100 ₽",
+           "holdboost_stock": "на HoldBoost меньше 20 бустов хотя бы на один срок",
+           "holdboost_unavailable": "не удалось проверить HoldBoost",
            "settings_changed": "настройки изменились", "check_error": "ошибка проверки"}
 
 
