@@ -43,6 +43,8 @@ def runtime_status(plbot, now=None):
         return "Нет включённых групп с привязанными товарами."
     timestamp = time.time() if now is None else now
     if not any(active_window(timestamp, g) for g in groups):
+        if not any(next_check(timestamp, g) is not None for g in groups):
+            return "В расписании всех включённых групп выключены все дни."
         return "Ожидание заданного времени проверки по Калининграду."
     return "Планировщик работает. Результаты проверок — в разделе «Товары и статус»."
 
@@ -128,7 +130,14 @@ def process_item(account, group, row, now=None, manual=False):
     if window is None and not manual:
         return
     item_id = row["id"]
-    signature = str((group['id'], group['window_start'], group['window_end'], group['check_interval_seconds'], group['position'], window[0])) if window else ''
+    signature = ''
+    if window:
+        common = {key: group[key] for key in ("window_start", "window_end")}
+        parts = (group['id'], group['window_start'], group['window_end'],
+                 group['check_interval_seconds'], group['position'], window[0])
+        if group.get("weekday_windows") and window != active_window(timestamp, common):
+            parts += (window[1],)
+        signature = str(parts)
     with LOCK:
         state = get_state()
         previous = state["items"].get(item_id, {})
@@ -138,7 +147,7 @@ def process_item(account, group, row, now=None, manual=False):
             previous = {**previous, "schedule": signature, "group_id": group["id"], "item_name": row["name"], "next_at": timestamp, "result": "scheduled"}
             state["items"][item_id] = previous
             save_state(state)
-        if not manual and previous.get("next_at", 0) > timestamp:
+        if not manual and (previous.get("next_at") or 0) > timestamp:
             return
         # Save the next deadline before any remote call; restarting cannot
         # make an overdue item repeatedly buy the same priority.
@@ -163,7 +172,7 @@ def process_item(account, group, row, now=None, manual=False):
     if not manual and needed is not True:
         record(item_id, result="unknown_position" if needed is None else "position_ok", position=position)
         return
-    if not manual and active_window(clock(), group) is None:
+    if not manual and active_window(clock(), group) != window:
         record(item_id, result="outside_window", position=position)
         return
     time.sleep(1)
@@ -184,7 +193,7 @@ def process_item(account, group, row, now=None, manual=False):
         if current is None or current != group:
             record(item_id, result="settings_changed")
             return
-        if not manual and active_window(clock(), group) is None:
+        if not manual and active_window(clock(), group) != window:
             record(item_id, result="outside_window", position=position)
             return
         record(item_id, uncertain=True, result="attempting", attempted_at=clock(), quoted_price=str(status.price), position=position)

@@ -20,7 +20,9 @@ from tgbot.menu_navigation import render_after_background_work
 from tgbot import callback_datas as calls
 from plbot.playerokbot import get_playerok_bot
 
-from .logic import LOCAL_TZ, next_check, parse_window, parse_period, period_label
+from .logic import (
+    LOCAL_TZ, WEEKDAY_KEYS, WEEKDAYS, next_check, parse_window, parse_period, period_label, window_for_day,
+)
 from .storage import LOCK, get_config, get_state, save_config, save_state
 from .worker import builtin_enabled, runtime_status, raise_group
 
@@ -113,18 +115,96 @@ async def show_group_settings(message, gid, note=""):
     if group is None:
         return await show_main(message, "Группа уже удалена.")
     text = (f"⚙️ <b>{escape(group['name'])}</b>\n\n"
-            f"Время: {group['window_start']}–{group['window_end']} (Калининград)\n"
+            f"Общее время: {group['window_start']}–{group['window_end']} (Калининград)\n"
+            f"Отдельно настроено дней: {len(group.get('weekday_windows', {}))}\n"
             f"Частота проверок: {period_label(group['check_interval_seconds'])}\n"
             f"Поднимать при позиции больше {group['position']}")
     if note:
         text += "\n\n" + escape(note)
     await message.answer(text, parse_mode="HTML", reply_markup=kb([
-        b("✏️ Название", f"edit:{gid}:name"), b("🕒 Время", f"edit:{gid}:window"),
+        b("✏️ Название", f"edit:{gid}:name"), b("🕒 Общее время", f"edit:{gid}:window"),
+        b("📅 Время по дням", f"days:{gid}"),
         b("🔄 Частота проверок", f"edit:{gid}:check_interval_seconds"),
         b("📍 Порог позиции", f"edit:{gid}:position"),
         b("📦 Товары и статус", f"items:{gid}:0"),
         b("🗑 Удалить группу", "delete:" + gid), b("⬅️ Назад", "group:" + gid),
     ]))
+
+
+async def show_weekdays(message, gid, note=""):
+    group = find_group(get_config(), gid)
+    if group is None:
+        return await show_main(message, "Группа уже удалена.")
+    text = [f"📅 <b>{escape(group['name'])}: время по дням</b> (Калининград)",
+            "Нажмите день, чтобы задать время, выключить его или вернуть общее время."]
+    rows = []
+    for day, name in zip(WEEKDAY_KEYS, WEEKDAYS):
+        window = window_for_day(group, day)
+        label = "–".join(window) if window is not None else "выключено"
+        if day not in group.get("weekday_windows", {}):
+            label += " (общее)"
+        text.append(f"{name}: {label}")
+        rows.append(b(name, f"day:{gid}:{day}"))
+    if note:
+        text.append(escape(note))
+    rows.append(b("⬅️ Назад", f"settings:{gid}"))
+    return await message.answer("\n".join(text), parse_mode="HTML", reply_markup=kb(rows))
+
+
+@router.callback_query(F.data.startswith("bg:days:"))
+async def weekdays_menu(callback: types.CallbackQuery, state: FSMContext):
+    if not await auth_callback(callback):
+        return
+    await state.clear()
+    await show_weekdays(callback.message, callback.data.rsplit(":", 1)[1])
+
+
+@router.callback_query(F.data.startswith("bg:day:"))
+async def weekday_prompt(callback: types.CallbackQuery, state: FSMContext):
+    if not await auth_callback(callback):
+        return
+    fields = callback.data.split(":")
+    if len(fields) != 4 or fields[3] not in WEEKDAY_KEYS:
+        return
+    _, _, gid, day = fields
+    if find_group(get_config(), gid) is None:
+        await state.clear()
+        return await show_main(callback.message, "Группа уже удалена.")
+    await state.clear()
+    await state.update_data(gid=gid, field="weekday_window", day=day)
+    await state.set_state(Setup.edit)
+    name = WEEKDAYS[int(day)]
+    return await callback.message.answer(
+        f"{name}: отправьте время, например 19:00 - 22:00, по Калининграду. "
+        "Через полночь можно указать 22:00 - 02:00: окно начнётся в выбранный день.",
+        reply_markup=kb([
+            b("⏸ Выключить день", f"dayset:{gid}:{day}:off"),
+            b("↩️ Общее время", f"dayset:{gid}:{day}:default"),
+            b("⬅️ Назад", f"days:{gid}"),
+        ]),
+    )
+
+
+@router.callback_query(F.data.startswith("bg:dayset:"))
+async def weekday_mode(callback: types.CallbackQuery, state: FSMContext):
+    if not await auth_callback(callback):
+        return
+    fields = callback.data.split(":")
+    if len(fields) != 5 or fields[3] not in WEEKDAY_KEYS or fields[4] not in ("off", "default"):
+        return
+    _, _, gid, day, mode = fields
+    with LOCK:
+        config = get_config()
+        group = find_group(config, gid)
+        if group is not None:
+            week = group.setdefault("weekday_windows", {})
+            if mode == "off":
+                week[day] = None
+            else:
+                week.pop(day, None)
+            save_config(config)
+    await state.clear()
+    await show_weekdays(callback.message, gid, "Настройка сохранена.")
 
 
 @router.callback_query(F.data == "bg:settings")
@@ -217,7 +297,10 @@ async def groups(callback: types.CallbackQuery, state: FSMContext):
     except ValueError:
         return
     all_groups = get_config()["groups"]
-    rows = [b(f"{'▶️' if group['enabled'] else '⏸'} {group['name'][:24]} · {group['window_start']}–{group['window_end']}", "group:" + group["id"]) for group in all_groups[page * 10:page * 10 + 10]]
+    rows = []
+    for group in all_groups[page * 10:page * 10 + 10]:
+        label = "по дням" if group.get("weekday_windows") else f"{group['window_start']}–{group['window_end']}"
+        rows.append(b(f"{'▶️' if group['enabled'] else '⏸'} {group['name'][:24]} · {label}", "group:" + group["id"]))
     if page:
         rows.append(b("⬅️ Предыдущие", f"groups:{page-1}"))
     if len(all_groups) > (page + 1) * 10:
@@ -280,7 +363,7 @@ async def edit_prompt(callback: types.CallbackQuery, state: FSMContext):
     if not await auth_callback(callback):
         return
     _, _, gid, field = callback.data.split(":")
-    prompts = {"window": "Введите ежедневное время проверки: 18:00 - 20:00 по Калининграду. Через полночь: 22:00 - 02:00. Весь день: 00:00 - 24:00.",
+    prompts = {"window": "Введите общее время для дней без отдельного расписания: 18:00 - 20:00 по Калининграду. Через полночь: 22:00 - 02:00. Весь день: 00:00 - 24:00.",
                "check_interval_seconds": "Введите интервал между проверками внутри окна: 30 сек, 5 мин, 1 ч. Число без единицы — минуты.",
                "position": "Введите порог позиции от 1 до 100000. Например 5: при позиции 6 товар поднимается, при позиции 5 или меньше — нет.",
                "name": "Введите новое название группы (до 80 символов)."}
@@ -301,8 +384,10 @@ async def edit_value(message: types.Message, state: FSMContext):
         field, value = data["field"], message.text.strip()
         if field == "check_interval_seconds":
             value = parse_period(value)
-        elif field == "window":
+        elif field in ("window", "weekday_window"):
             value = parse_window(value)
+            if field == "weekday_window" and data.get("day") not in WEEKDAY_KEYS:
+                raise ValueError("Откройте настройки этого дня заново.")
         elif field == "position":
             value = int(value)
             if not 1 <= value <= 100000:
@@ -317,14 +402,19 @@ async def edit_value(message: types.Message, state: FSMContext):
                 return await show_main(message, "Группа удалена.")
             if field == "window":
                 group['window_start'], group['window_end'] = value
+            elif field == "weekday_window":
+                group.setdefault("weekday_windows", {})[data["day"]] = " - ".join(value)
             elif field in ("name", "position", "check_interval_seconds"):
                 group[field] = value
             else:
                 raise ValueError("Эта настройка больше не используется. Откройте меню группы заново.")
             save_config(config)
     except (ValueError, KeyError) as exc:
-        return await show_prompt(message, str(exc) if str(exc) and "invalid literal" not in str(exc) else "Введите целое число.", "group:" + data["gid"] if data.get("gid") else "menu")
+        back = ("days:" if data.get("field") == "weekday_window" else "group:") + data["gid"] if data.get("gid") else "menu"
+        return await show_prompt(message, str(exc) if str(exc) and "invalid literal" not in str(exc) else "Введите целое число.", back)
     await state.clear()
+    if field == "weekday_window":
+        return await show_weekdays(message, data["gid"], "Настройка сохранена.")
     await show_group_settings(message, data["gid"], "Настройка сохранена.")
 
 
@@ -414,10 +504,12 @@ async def items(callback: types.CallbackQuery):
         page = max(0, int(raw_page))
     except ValueError:
         return
-    group = find_group(get_config(), gid)
+    config = get_config()
+    group = find_group(config, gid)
     if group is None:
         return await show_main(callback.message, "Группа удалена.")
     state = get_state()["items"]
+    now = time.time()
     display_items = group["items"]
     lines, rows = ["📦 <b>Товары группы</b>"], []
     for index, row in enumerate(display_items[page * 5:page * 5 + 5], page * 5 + 1):
@@ -427,8 +519,12 @@ async def items(callback: types.CallbackQuery):
         result = RESULTS.get(info.get("result"), "ещё не проверялся")
         if info.get('result') == 'check_error':
             result += f" ({info.get('error', 'неизвестная ошибка')})"
-        when = datetime.fromtimestamp(next_check(max(time.time(), info.get("next_at", 0)), group), LOCAL_TZ).strftime("%d.%m %H:%M:%S") if group['enabled'] and get_config()['enabled'] else "поднятие по группам на паузе"
-        lines.append(f"\n{index}. <b>{escape(row['name'][:100])}</b>\n{escape(result)}; позиция: {position or '—'}\nСледующая проверка: {when} (Калининград)")
+        when = "поднятие по группам на паузе"
+        if group["enabled"] and config["enabled"]:
+            scheduled = next_check(max(now, info.get("next_at") or 0), group)
+            when = ("в расписании нет включённых дней" if scheduled is None
+                    else datetime.fromtimestamp(scheduled, LOCAL_TZ).strftime("%d.%m %H:%M:%S") + " (Калининград)")
+        lines.append(f"\n{index}. <b>{escape(row['name'][:100])}</b>\n{escape(result)}; позиция: {position or '—'}\nСледующая проверка: {when}")
         rows.append(b(f"🗑 Убрать товар {index}", f"remove:{gid}:{item_token(row)}"))
         if info.get("uncertain"):
             rows.append(b(f"⚠️ Проверил списание: товар {index}", f"reset:{gid}:{item_token(row)}"))

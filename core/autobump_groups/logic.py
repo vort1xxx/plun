@@ -27,29 +27,63 @@ def parse_window(text):
     return start, end
 
 
+WEEKDAYS = ("Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье")
+WEEKDAY_KEYS = tuple(map(str, range(len(WEEKDAYS))))
+
+
+def window_for_day(group, day):
+    overrides = group.get("weekday_windows", {})
+    if day not in overrides:
+        return group["window_start"], group["window_end"]
+    value = overrides[day]
+    return None if value is None else parse_window(value)
+
+
+def window_starting_on(midnight, group):
+    window = window_for_day(group, str(midnight.weekday()))
+    if window is None:
+        return None
+    start, end = clock_minutes(window[0]), clock_minutes(window[1], True)
+    return (midnight + timedelta(minutes=start),
+            midnight + timedelta(minutes=end + (1440 if end < start else 0)))
+
+
+def local_midnight(local):
+    return local.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
 def active_window(timestamp, group):
     local = datetime.fromtimestamp(timestamp, LOCAL_TZ)
-    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
-    start_minutes = clock_minutes(group["window_start"])
-    end_minutes = clock_minutes(group["window_end"], True)
-    start = midnight + timedelta(minutes=start_minutes)
-    end = midnight + timedelta(minutes=end_minutes)
-    if end_minutes < start_minutes:
-        if local < end:
-            start -= timedelta(days=1)
-        else:
-            end += timedelta(days=1)
-    return (start.timestamp(), end.timestamp()) if start <= local < end else None
+    midnight = local_midnight(local)
+    today = window_starting_on(midnight, group)
+    if today and today[0] <= local < today[1]:
+        start, end = today
+        if end > midnight + timedelta(days=1):
+            tomorrow = window_starting_on(midnight + timedelta(days=1), group)
+            if tomorrow:
+                end = min(end, tomorrow[0])
+        return start.timestamp(), end.timestamp()
+    yesterday = window_starting_on(midnight - timedelta(days=1), group)
+    if yesterday:
+        start, end = yesterday
+        # A new day's explicit window takes over from an overlapping overnight one.
+        if today:
+            end = min(end, today[0])
+        if start <= local < end:
+            return start.timestamp(), end.timestamp()
+    return None
 
 
 def next_check(timestamp, group):
     if active_window(timestamp, group):
         return timestamp
     local = datetime.fromtimestamp(timestamp, LOCAL_TZ)
-    start = local.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(minutes=clock_minutes(group["window_start"]))
-    if start <= local:
-        start += timedelta(days=1)
-    return start.timestamp()
+    midnight = local_midnight(local)
+    for offset in range(8):
+        window = window_starting_on(midnight + timedelta(days=offset), group)
+        if window and window[0] > local:
+            return window[0].timestamp()
+    return None
 
 
 def parse_period(text):
@@ -110,6 +144,17 @@ def validate_config(raw):
         if not isinstance(start, str) or not isinstance(end, str):
             raise ValueError("Время должно быть строкой ЧЧ:ММ.")
         start, end = parse_window(f"{start} - {end}")
+        raw_week = row.get("weekday_windows", {})
+        if not isinstance(raw_week, dict) or set(raw_week) - set(WEEKDAY_KEYS):
+            raise ValueError("Некорректное расписание по дням недели.")
+        week = {}
+        for day in WEEKDAY_KEYS:
+            if day not in raw_week:
+                continue
+            value = raw_week[day]
+            if value is not None and not isinstance(value, str):
+                raise ValueError("Время дня должно быть строкой ЧЧ:ММ - ЧЧ:ММ или выключено.")
+            week[day] = None if value is None else " - ".join(parse_window(value))
         if type(row.get("enabled", False)) is not bool or not isinstance(row.get("items", []), list):
             raise ValueError("Некорректные настройки группы.")
         items = []
@@ -129,6 +174,8 @@ def validate_config(raw):
         groups.append(dict(id=gid, name=name.strip(), enabled=row.get("enabled", False) and row.get("mode", "links") == "links",
                            check_interval_seconds=interval, window_start=start, window_end=end,
                            position=position, items=items))
+        if week:
+            groups[-1]["weekday_windows"] = week
     return {"enabled": raw.get("enabled", False), "groups": groups}
 
 
