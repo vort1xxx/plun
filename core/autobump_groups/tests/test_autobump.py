@@ -101,6 +101,93 @@ class ScheduleTests(unittest.TestCase):
         self.tick("18:01:00")
         self.assertEqual(self.account.increase_item_priority_status.call_count, 2)
 
+    def setup_boost_group(self):
+        self.group["name"] = "Discord BoOsT"
+        storage.save_config(self.config)
+
+    def holdboost_responses(self, get, balance=100, month1=20, month3=20):
+        profile = Mock(status_code=200)
+        # API funds are separate from regular site balance.
+        profile.json.return_value = {"success": True, "data": {"apiBalance": balance, "balance": 500}}
+        stock = Mock(status_code=200)
+        stock.json.return_value = {"month1": month1, "month3": month3}
+        get.side_effect = [profile, stock]
+        return profile, stock
+
+    def fake_holdboost_settings(self):
+        return patch.object(worker, "holdboost_settings", return_value={
+            "api_key": "test-key-not-real", "base_url": "https://api.holdboost.store",
+        })
+
+    def test_boost_autoraise_checks_api_funds_and_both_terms_at_inclusive_limits(self):
+        self.setup_boost_group()
+        with self.fake_holdboost_settings(), patch.object(worker.requests, "get") as get:
+            self.holdboost_responses(get)
+            def raise_after_reads(*args):
+                self.assertEqual(get.call_count, 2)
+            self.account.increase_item_priority_status.side_effect = raise_after_reads
+            self.tick()
+        self.assertEqual([call.args[0] for call in get.call_args_list], [
+            "https://api.holdboost.store/v1/external/profile",
+            "https://api.holdboost.store/v1/external/stock",
+        ])
+        for call in get.call_args_list:
+            self.assertFalse(call.kwargs["allow_redirects"])
+            self.assertEqual(call.kwargs["headers"]["X-API-Key"], "test-key-not-real")
+        self.account.increase_item_priority_status.assert_called_once_with("item", "premium")
+        self.assertEqual(storage.get_state()["items"]["item"]["result"], "raised")
+
+    def test_boost_autoraise_skips_each_low_threshold_and_recovers_on_schedule(self):
+        self.setup_boost_group()
+        with self.fake_holdboost_settings(), patch.object(worker.requests, "get") as get:
+            for index, (balance, m1, m3, reason) in enumerate((
+                (99.99, 50, 50, "holdboost_balance"),
+                (200, 19, 50, "holdboost_stock"),
+                (200, 50, 19, "holdboost_stock"),
+            )):
+                with self.subTest(reason=reason, month1=m1, month3=m3):
+                    self.holdboost_responses(get, balance, m1, m3)
+                    self.tick(f"18:0{index}:00")
+                    info = storage.get_state()["items"]["item"]
+                    self.assertEqual(info["result"], reason)
+                    self.assertFalse(info.get("uncertain", False))
+                    self.account.increase_item_priority_status.assert_not_called()
+            self.holdboost_responses(get)
+            self.tick("18:03:00")
+        self.account.increase_item_priority_status.assert_called_once()
+
+    def test_boost_autoraise_fails_closed_for_invalid_fields_and_http_errors(self):
+        self.setup_boost_group()
+        with self.fake_holdboost_settings(), patch.object(worker.requests, "get") as get:
+            cases = (
+                ("missing API balance", lambda p, s: p.json.return_value["data"].pop("apiBalance")),
+                ("provider error", lambda p, s: setattr(s, "status_code", 403)),
+                ("malformed stock", lambda p, s: s.json.return_value.update(month3=True)),
+                ("HTTP redirect", lambda p, s: setattr(p, "status_code", 307)),
+                ("broken JSON", lambda p, s: setattr(s.json, "side_effect", ValueError())),
+                ("timeout", lambda p, s: setattr(get, "side_effect", worker.requests.Timeout())),
+            )
+            for index, (label, corrupt) in enumerate(cases):
+                with self.subTest(label=label):
+                    corrupt(*self.holdboost_responses(get))
+                    self.tick(f"18:0{index}:00")
+                    self.assertEqual(storage.get_state()["items"]["item"]["result"], "holdboost_unavailable")
+            self.account.increase_item_priority_status.assert_not_called()
+
+    def test_missing_holdboost_key_skips_only_automatic_boost_group(self):
+        with patch.object(worker, "holdboost_settings", return_value={}) as settings_read, \
+                patch.object(worker.requests, "get") as get:
+            self.tick()
+            settings_read.assert_not_called()
+            self.setup_boost_group()
+            self.tick("18:01:00")
+            self.assertEqual(storage.get_state()["items"]["item"]["result"], "holdboost_no_key")
+            self.account.increase_item_priority_status.assert_called_once()
+            self.assertEqual(worker.raise_group(self.account, self.group["id"], ts("18:02:00"))["raised"], 1)
+            settings_read.assert_called_once()
+            get.assert_not_called()
+
+
     def test_no_cooldown(self):
         self.config['groups'][0]['cooldown_seconds'] = 86400
         storage.save_config(self.config)
