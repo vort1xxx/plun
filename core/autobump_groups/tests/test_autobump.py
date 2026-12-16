@@ -301,6 +301,68 @@ class ScheduleTests(unittest.TestCase):
         self.tick("23:59:59")
         self.assertEqual(self.account.increase_item_priority_status.call_count, 2)
 
+    def test_weekday_windows_override_default_and_skip_disabled_days(self):
+        # 10 October is Saturday; Sunday and Monday keep separate settings.
+        self.group["weekday_windows"] = {"5": "13:00 - 14:00", "6": None}
+        storage.save_config(self.config)
+        self.tick("18:00:00", 10)
+        self.tick("13:59:59", 11)
+        self.account.get_item.assert_not_called()
+        self.tick("13:00:00", 10)
+        self.account.increase_item_priority_status.assert_called_once()
+        self.assertEqual(storage.get_state()["items"]["item"]["next_at"], ts("13:01:00", 10))
+        self.tick("14:00:00", 10)
+        self.tick("18:00:00", 11)
+        self.tick("17:59:59", 12)
+        self.account.increase_item_priority_status.assert_called_once()
+        self.assertEqual(logic.next_check(ts("14:00:00", 10), self.group), ts("18:00:00", 12))
+        self.tick("18:00:00", 12)
+        self.assertEqual(self.account.increase_item_priority_status.call_count, 2)
+
+    def test_overnight_window_belongs_to_starting_day_and_next_window_takes_over(self):
+        week = {"5": "22:00 - 03:00", "6": None}
+        self.group["weekday_windows"] = week
+        self.assertEqual(logic.active_window(ts("01:00:00", 11), self.group),
+                         (ts("22:00:00", 10), ts("03:00:00", 11)))
+        self.assertIsNone(logic.active_window(ts("03:00:00", 11), self.group))
+        week["6"] = "01:00 - 02:00"
+        old = (ts("22:00:00", 10), ts("01:00:00", 11))
+        self.assertEqual(logic.active_window(ts("23:00:00", 10), self.group), old)
+        self.assertEqual(logic.active_window(ts("00:50:00", 11), self.group), old)
+        self.assertEqual(logic.active_window(ts("01:00:00", 11), self.group),
+                         (ts("01:00:00", 11), ts("02:00:00", 11)))
+        self.assertIsNone(logic.active_window(ts("02:00:00", 11), self.group))
+
+    def test_weekday_config_roundtrip_and_all_days_off(self):
+        week = dict.fromkeys(logic.WEEKDAY_KEYS)
+        self.group["weekday_windows"] = week
+        storage.save_config(self.config)
+        restored = storage.get_config()["groups"][0]
+        self.assertEqual(restored["weekday_windows"], week)
+        self.assertIsNone(logic.next_check(ts("00:00:00"), restored))
+        self.tick()
+        self.account.get_item.assert_not_called()
+        self.assertEqual(worker.raise_group(self.account, self.group["id"], ts("18:00:00"))["raised"], 1)
+        self.assertIsNone(storage.get_state()["items"]["item"]["next_at"])
+        for bad in ({"7": None}, {"0": True}, {"0": "00:00 - 00:00"}, None, []):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                logic.validate_config({"groups": [dict(self.group, weekday_windows=bad)]})
+
+    def test_only_enabled_day_is_found_in_the_following_week(self):
+        self.group["weekday_windows"] = dict.fromkeys(logic.WEEKDAY_KEYS)
+        self.group["weekday_windows"]["5"] = "13:00 - 14:00"
+        self.assertEqual(logic.next_check(ts("14:00:00", 10), self.group), ts("13:00:00", 17))
+
+    def test_editing_another_day_does_not_trigger_extra_paid_raise(self):
+        self.tick()
+        self.group["weekday_windows"] = {"6": "13:00 - 15:00"}
+        storage.save_config(self.config)
+        self.tick("18:00:10")
+        self.account.increase_item_priority_status.assert_called_once()
+        self.tick("18:01:00")
+        self.assertEqual(self.account.increase_item_priority_status.call_count, 2)
+
+
     def test_next_window_starts_without_waiting_interval(self):
         self.group['check_interval_seconds'] = 7200
         storage.save_config(self.config)
@@ -546,6 +608,31 @@ class ScheduleTests(unittest.TestCase):
             rows = callback.message.answer.call_args.kwargs['reply_markup'].inline_keyboard
             self.assertNotIn('menu:bump', [b.callback_data for row in rows for b in row])
             self.assertIn('отключите обычное автоподнятие', callback.message.answer.call_args.args[0])
+
+            # Day buttons support an independent window, off, and returning to the group default.
+            state.set_state = AsyncMock()
+            state.update_data = AsyncMock()
+            callback.data = f'bg:days:{self.group["id"]}'
+            asyncio.run(menu.weekdays_menu(callback, state))
+            keyboard = callback.message.answer.call_args.kwargs["reply_markup"].inline_keyboard
+            self.assertEqual(len([b for row in keyboard for b in row if b.callback_data.startswith("bg:day:")]), 7)
+            callback.data = f'bg:day:{self.group["id"]}:1'
+            asyncio.run(menu.weekday_prompt(callback, state))
+            values = state.update_data.call_args.kwargs
+            self.assertEqual(values["day"], "1")
+            state.get_data.return_value = values
+            message.text = "19:00 - 22:00"
+            asyncio.run(menu.edit_value(message, state))
+            self.assertEqual(storage.get_config()["groups"][0]["weekday_windows"], {"1": message.text})
+            self.assertIn("Вторник: 19:00–22:00", message.answer.call_args.args[0])
+            callback.data = f'bg:dayset:{self.group["id"]}:1:off'
+            asyncio.run(menu.weekday_mode(callback, state))
+            self.assertIsNone(storage.get_config()["groups"][0]["weekday_windows"]["1"])
+            self.assertIn("Вторник: выключено", callback.message.answer.call_args.args[0])
+            callback.data = f'bg:dayset:{self.group["id"]}:1:default'
+            asyncio.run(menu.weekday_mode(callback, state))
+            self.assertNotIn("weekday_windows", storage.get_config()["groups"][0])
+            self.assertIn("Вторник: 22:00–02:00 (общее)", callback.message.answer.call_args.args[0])
 
             # Input screens and cancellation must stay in the same menu lifecycle.
             state.clear.reset_mock()
