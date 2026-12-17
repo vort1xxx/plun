@@ -198,7 +198,7 @@ class CatalogPositions:
         # A paid move can change the positions of every row in the category.
         self._categories.clear()
 
-    def position(self, item):
+    def position(self, item, deadline=None):
         from time import monotonic
 
         category_id = getattr(getattr(item, "category", None), "id", None)
@@ -211,6 +211,8 @@ class CatalogPositions:
             scan = {"time": now, "ids": {}, "cursor": None, "seen": set(), "pages": 0, "ended": False}
             self._categories[category_id] = scan
         while item_id not in scan["ids"] and not scan["ended"] and scan["pages"] < self.max_pages:
+            if deadline is not None and monotonic() >= deadline:
+                return None
             try:
                 page = self.account.get_items(category_id=category_id, count=self.page_size, after_cursor=scan["cursor"])
                 ids = [row.id for row in page.items]

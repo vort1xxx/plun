@@ -21,7 +21,7 @@ from tgbot import callback_datas as calls
 from plbot.playerokbot import get_playerok_bot
 
 from .logic import (
-    LOCAL_TZ, WEEKDAY_KEYS, WEEKDAYS, next_check, parse_window, parse_period, period_label, window_for_day,
+    CatalogPositions, LOCAL_TZ, WEEKDAY_KEYS, WEEKDAYS, next_check, parse_window, parse_period, period_label, window_for_day,
 )
 from .storage import LOCK, get_config, get_state, save_config, save_state
 from .worker import builtin_enabled, runtime_status, raise_group
@@ -29,6 +29,11 @@ from .worker import builtin_enabled, runtime_status, raise_group
 router = Router()
 logger = logging.getLogger("bumpgroups")
 _manual_running = {}
+_position_running = set()
+_position_cache = {}
+_POSITION_CACHE_SECONDS = 120
+_POSITION_CLICK_COOLDOWN = 15
+
 
 
 class Setup(StatesGroup):
@@ -517,23 +522,104 @@ RESULTS = {"default_priority": "обычный приоритет — пропу
            "settings_changed": "настройки изменились", "check_error": "ошибка проверки"}
 
 
+def _recent_positions(gid, page, now):
+    result = _position_cache.get((gid, page))
+    return result[1] if result and now - result[0] < _POSITION_CACHE_SECONDS else {}
+
+
+def _lookup_menu_positions(account, visible_ids):
+    """Only read rows, never mutate schedule, journal or payment state."""
+    catalog = CatalogPositions(account)
+    positions = {}
+    deadline = time.monotonic() + 30
+    for item_id in visible_ids:
+        positions[item_id] = None
+        if time.monotonic() >= deadline:
+            continue
+        try:
+            item = account.get_item(id=item_id)
+            if (getattr(item, "id", None) == item_id
+                    and str(getattr(getattr(item, "user", None), "id", "")) == str(account.id)
+                    and getattr(getattr(item, "status", None), "name", None) == "APPROVED"):
+                positions[item_id] = catalog.position(item, deadline=deadline)
+        except Exception as exc:
+            logger.warning("Не удалось прочитать место товара %s: %s", item_id, type(exc).__name__)
+    return positions
+
+
+async def _finish_positions(progress, account, gid, page, visible_ids):
+    key = gid, page
+    try:
+        measured = await asyncio.to_thread(_lookup_menu_positions, account, visible_ids)
+        now = time.time()
+        for k, (stamp, _) in list(_position_cache.items()):
+            if now - stamp >= _POSITION_CACHE_SECONDS:
+                _position_cache.pop(k, None)
+        _position_cache[key] = (now, measured)
+        count = sum(value is not None for value in measured.values())
+        note = (f"Позиции найдены: {count} из {len(visible_ids)}. Проверка без поднятия."
+                if count else "Не удалось подтвердить позиции в каталоге. Поднятия не было.")
+        await render_after_background_work(progress, lambda msg: show_items(msg, gid, page, note), note)
+    except Exception:
+        logger.exception("Не удалось показать позиции группы %s", gid)
+    finally:
+        _position_running.discard(key)
+
+
 @router.callback_query(F.data.startswith("bg:items:"))
+@router.callback_query(F.data.startswith("bg:refreshpos:"))
 async def items(callback: types.CallbackQuery):
     if not await auth_callback(callback):
         return
     try:
-        _, _, gid, raw_page = callback.data.split(":")
+        _, command, gid, raw_page = callback.data.split(":")
         page = max(0, int(raw_page))
     except ValueError:
         return
+    group = find_group(get_config(), gid)
+    if group is None:
+        return await show_main(callback.message, "Группа удалена.")
+    visible_ids = [r["id"] for r in group["items"][page * 5:page * 5 + 5]]
+    key = gid, page
+    current = _position_cache.get(key)
+    force = command == "refreshpos"
+    now = time.time()
+    state = get_state()["items"]
+    has_missing = any(state.get(i, {}).get("position_source") != "catalog" for i in visible_ids)
+    need = force or (has_missing and not _recent_positions(gid, page, now))
+    bot = get_playerok_bot() if visible_ids and need else None
+    account = getattr(bot, "account", None)
+    if not visible_ids or not need or not account:
+        return await show_items(callback.message, gid, page, "Playerok-бот ещё не подключён." if force and not account else "")
+    if key in _position_running:
+        # Leave this page's progress message in place while it is refreshed.
+        return
+    if _position_running:
+        return await show_items(callback.message, gid, page, "Другая проверка уже идёт. Позиции можно обновить чуть позже.")
+    if current and now - current[0] < _POSITION_CLICK_COOLDOWN:
+        return await show_items(callback.message, gid, page, "Позиции только что проверены.")
+    _position_running.add(key)
+    try:
+        progress = await show_items(callback.message, gid, page, "Проверяю позиции… Поднятия не будет.")
+        asyncio.create_task(_finish_positions(progress, account, gid, page, visible_ids))
+    except BaseException:
+        _position_running.discard(key)
+        raise
+
+
+async def show_items(message, gid, page, note=""):
     config = get_config()
     group = find_group(config, gid)
     if group is None:
-        return await show_main(callback.message, "Группа удалена.")
+        return await show_main(message, "Группа удалена.")
     state = get_state()["items"]
     now = time.time()
     display_items = group["items"]
     lines, rows = ["📦 <b>Товары группы</b>"], []
+    if note:
+        lines.append(escape(note))
+    recent = _recent_positions(gid, page, now)
+    observed_at = _position_cache.get((gid, page), (0, {}))[0]
     for index, row in enumerate(display_items[page * 5:page * 5 + 5], page * 5 + 1):
         info = state.get(row["id"], {})
         # Old sequence and seller-only ranks are not market positions.
@@ -549,16 +635,23 @@ async def items(callback: types.CallbackQuery):
             when = ("в расписании нет включённых дней" if scheduled is None
                     else datetime.fromtimestamp(scheduled, LOCAL_TZ).strftime("%d.%m %H:%M:%S") + " (Калининград)")
         label = "место до поднятия" if position and info.get("result") == "raised" else "позиция"
+        if row["id"] in recent and (info.get("last_check") or 0) <= observed_at:
+            position = recent[row["id"]]
+            label = "позиция в каталоге"
+            if info.get("result") in (None, "position_ok", "unknown_position", "checking", "scheduled"):
+                result = "проверено без поднятия" if position is not None else "место не подтверждено"
         lines.append(f"\n{index}. <b>{escape(row['name'][:100])}</b>\n{escape(result)}; {label}: {position or '—'}\nСледующая проверка: {when}")
         rows.append(b(f"🗑 Убрать товар {index}", f"remove:{gid}:{item_token(row)}"))
         if info.get("uncertain"):
             rows.append(b(f"⚠️ Проверил списание: товар {index}", f"reset:{gid}:{item_token(row)}"))
+    if display_items[page * 5:page * 5 + 5]:
+        rows.append(b("🔄 Обновить позиции", f"refreshpos:{gid}:{page}"))
     if page:
         rows.append(b("⬅️ Предыдущие", f"items:{gid}:{page-1}"))
     if len(display_items) > (page + 1) * 5:
         rows.append(b("Следующие ➡️", f"items:{gid}:{page+1}"))
     rows += [b("➕ Добавить товары", "add:" + gid), b("↩️ В группу", "group:" + gid)]
-    await callback.message.answer("\n".join(lines), parse_mode="HTML", reply_markup=kb(rows))
+    return await message.answer("\n".join(lines), parse_mode="HTML", reply_markup=kb(rows))
 
 
 @router.callback_query(F.data.startswith("bg:remove:"))
