@@ -286,6 +286,27 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(storage.get_state()["items"]["item"]["result"], "unknown_position")
         self.account.increase_item_priority_status.assert_not_called()
 
+    def test_display_rank_deduplicates_but_strict_scan_stays_separate(self):
+        target = self.account.get_item.return_value
+        first = SimpleNamespace(items=[SimpleNamespace(id="up")],
+                                page_info=SimpleNamespace(end_cursor="a", has_next_page=True))
+        second = SimpleNamespace(items=[SimpleNamespace(id="up"), target],
+                                 page_info=SimpleNamespace(end_cursor="b", has_next_page=False))
+        self.account.get_items.side_effect = [first, second, first, second]
+        catalog = logic.CatalogPositions(self.account)
+        self.assertEqual(catalog.display_position(target), "≈2")
+        self.assertIsNone(catalog.position(target))
+        self.account.increase_item_priority_status.assert_not_called()
+
+    def test_display_rank_rejects_repeated_cursor(self):
+        target = self.account.get_item.return_value
+        first = SimpleNamespace(items=[SimpleNamespace(id="up")],
+                                page_info=SimpleNamespace(end_cursor="a", has_next_page=True))
+        second = SimpleNamespace(items=[SimpleNamespace(id="up"), target],
+                                 page_info=SimpleNamespace(end_cursor="a", has_next_page=True))
+        self.account.get_items.side_effect = [first, second]
+        self.assertIsNone(logic.CatalogPositions(self.account).display_position(target))
+
     def test_remote_check_error_shown_in_state(self):
         self.account.get_item.side_effect = ConnectionError()
         self.tick()
@@ -648,6 +669,20 @@ class ScheduleTests(unittest.TestCase):
                     await asyncio.gather(*awaitable)
                 self.assertIn("позиция в каталоге: 275", callback.message.answer.call_args.args[0])
                 self.assertEqual(self.account.get_items.call_count, 12)
+                original = self.account.get_items.side_effect
+                def overlapping_page(**kwargs):
+                    page = original(**kwargs)
+                    if kwargs["after_cursor"] == "24":
+                        page.items[0] = SimpleNamespace(id="other23")
+                    return page
+                self.account.get_items.side_effect = overlapping_page
+                menu._position_cache.clear()
+                callback.data = f'bg:refreshpos:{self.group["id"]}:0'
+                with patch.object(menu.asyncio, "create_task", side_effect=collect_task):
+                    await menu.items(callback)
+                    await asyncio.gather(*awaitable)
+                self.assertIn("примерная позиция в каталоге: ≈274", callback.message.answer.call_args.args[0])
+                self.assertIn("Playerok вернул повторы", callback.message.answer.call_args.args[0])
                 self.assertEqual(storage.get_state(), before)
                 self.account.increase_item_priority_status.assert_not_called()
                 self.assertIn(f'bg:refreshpos:{self.group["id"]}:0', [
