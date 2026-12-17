@@ -188,7 +188,7 @@ def position_requires_bump(position, threshold):
 class CatalogPositions:
     """Short-lived category scans in the same default order as the storefront."""
 
-    def __init__(self, account, page_size=24, max_pages=10):
+    def __init__(self, account, page_size=24, max_pages=20):
         self.account = account
         self.page_size = page_size
         self.max_pages = max_pages
