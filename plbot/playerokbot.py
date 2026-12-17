@@ -26,6 +26,7 @@ from core.utils import (
     run_async_in_thread, 
     acquire_account_lock
 )
+from core.autobump_groups.logic import CatalogPositions
 from core.handlers import (
     add_bot_event_handler, 
     add_playerok_event_handler, 
@@ -395,8 +396,7 @@ class PlayerokBot:
                 try:
                     logger.info(
                         f"{Fore.LIGHTWHITE_EX}«{name_frmtd}» {Fore.WHITE}— {Fore.YELLOW}поднят"
-                        f"{f' ({reason})' if reason else ''}. "
-                        f"{Fore.WHITE}Позиция: {Fore.LIGHTWHITE_EX}{item.sequence} {Fore.WHITE}→ {Fore.YELLOW}1"
+                        f"{f' ({reason})' if reason else ''}."
                     )
 
                     if (
@@ -406,7 +406,7 @@ class PlayerokBot:
                         self.log_to_tg(
                             log_text(
                                 f'⬆️ Товар <a href="https://playerok.com/products/{item.slug}">«{item.name}»</a> поднят'
-                                f'{f" ({reason})" if reason else ""}. Позиция: {item.sequence} → 1'
+                                f'{f" ({reason})" if reason else ""}.'
                             ),
                             log_item_kb(item.id)
                         )
@@ -484,6 +484,7 @@ class PlayerokBot:
             total = len(up_items)
             cnt = 0
             checked_ids = []
+            catalog = CatalogPositions(self.account)
 
             for item in up_items:
                 checked_ids.append(item.id)
@@ -495,12 +496,14 @@ class PlayerokBot:
                     logger.error(f"{Fore.LIGHTRED_EX}Ошибка при получении позиции товара «{item.name[:32]}»: {Fore.WHITE}{e}")
                     continue
 
-                if my_item.sequence is None:
+                rank = (catalog.position(my_item) if my_item and my_item.status == ItemStatuses.APPROVED
+                        and str(getattr(getattr(my_item, "user", None), "id", "")) == str(self.account.id) else None)
+                if rank is None:
                     with self.bump_lock:
-                        self.item_positions.pop(my_item.id, None)
+                        self.item_positions.pop(item.id, None)
                     continue
 
-                out_of_range = my_item.sequence > position
+                out_of_range = rank > position
 
                 with self.bump_lock:
                     cached = self.item_positions.get(my_item.id) or {}
@@ -508,7 +511,7 @@ class PlayerokBot:
                     self.item_positions[my_item.id] = {
                         "name": my_item.name,
                         "slug": my_item.slug,
-                        "position": my_item.sequence,
+                        "position": rank,
                         "streak": streak,
                         "checked_at": datetime.now().isoformat()
                     }
@@ -519,13 +522,11 @@ class PlayerokBot:
                 if not self._do_call_event(last_bumped, cooldown):
                     continue
 
-                if self.bump_item(my_item, reason=f"выпал на {my_item.sequence} место"):
+                catalog.invalidate()
+                if self.bump_item(my_item, reason=f"место в каталоге до поднятия: {rank}"):
                     cnt += 1
                     with self.bump_lock:
-                        pos = self.item_positions.get(my_item.id)
-                        if pos:
-                            pos["streak"] = 0
-                            pos["position"] = 1
+                        self.item_positions.pop(my_item.id, None)
 
             with self.bump_lock:
                 for item_id in list(self.item_positions):
