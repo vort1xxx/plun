@@ -199,17 +199,27 @@ class CatalogPositions:
         self._categories.clear()
 
     def position(self, item, deadline=None):
+        """Only verified ranks are eligible for automatic raising."""
+        return self._position(item, deadline, display=False)
+
+    def display_position(self, item, deadline=None):
+        """Deduplicated estimates are available only in the read-only menu."""
+        return self._position(item, deadline, display=True)
+
+    def _position(self, item, deadline, *, display):
         from time import monotonic
 
         category_id = getattr(getattr(item, "category", None), "id", None)
         item_id = getattr(item, "id", None)
         if not isinstance(category_id, str) or not category_id or not isinstance(item_id, str) or not item_id:
             return None
-        scan = self._categories.get(category_id)
+        key = category_id, display
+        scan = self._categories.get(key)
         now = monotonic()
-        if not scan or now - scan["time"] >= 15:
-            scan = {"time": now, "ids": {}, "cursor": None, "seen": set(), "pages": 0, "ended": False}
-            self._categories[category_id] = scan
+        if not scan or now - scan["time"] >= (65 if display else 15):
+            scan = {"time": now, "ids": {}, "cursor": None, "seen": set(),
+                    "pages": 0, "ended": False, "overlap": False}
+            self._categories[key] = scan
         while item_id not in scan["ids"] and not scan["ended"] and scan["pages"] < self.max_pages:
             if deadline is not None and monotonic() >= deadline:
                 return None
@@ -220,12 +230,16 @@ class CatalogPositions:
                 cursor = info.end_cursor
                 follows = info.has_next_page
                 if (not all(isinstance(value, str) and value for value in ids)
-                        or len(set(ids)) != len(ids) or set(ids) & scan["ids"].keys()
                         or type(follows) is not bool
                         or (follows and (not ids or not isinstance(cursor, str) or not cursor or cursor in scan["seen"]))):
                     raise ValueError("Разрыв в выдаче Playerok")
+                unique = list(dict.fromkeys(value for value in ids if value not in scan["ids"]))
+                if len(unique) != len(ids):
+                    if not display:
+                        raise ValueError("Повторы в выдаче Playerok")
+                    scan["overlap"] = True
                 start = len(scan["ids"]) + 1
-                scan["ids"].update((value, rank) for rank,value in enumerate(ids,start))
+                scan["ids"].update((value, rank) for rank, value in enumerate(unique, start))
                 scan["seen"].add(cursor)
                 scan["cursor"] = cursor
                 scan["ended"] = not follows
@@ -236,4 +250,5 @@ class CatalogPositions:
                 scan["ids"].clear()
                 scan["ended"] = True
                 return None
-        return scan["ids"].get(item_id)
+        rank = scan["ids"].get(item_id)
+        return f"≈{rank}" if rank is not None and scan["overlap"] else rank

@@ -33,6 +33,7 @@ _position_running = set()
 _position_cache = {}
 _POSITION_CACHE_SECONDS = 120
 _POSITION_CLICK_COOLDOWN = 15
+_POSITION_LOOKUP_SECONDS = 65
 
 
 
@@ -531,7 +532,7 @@ def _lookup_menu_positions(account, visible_ids):
     """Only read rows, never mutate schedule, journal or payment state."""
     catalog = CatalogPositions(account)
     positions = {}
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + _POSITION_LOOKUP_SECONDS
     for item_id in visible_ids:
         positions[item_id] = None
         if time.monotonic() >= deadline:
@@ -541,7 +542,7 @@ def _lookup_menu_positions(account, visible_ids):
             if (getattr(item, "id", None) == item_id
                     and str(getattr(getattr(item, "user", None), "id", "")) == str(account.id)
                     and getattr(getattr(item, "status", None), "name", None) == "APPROVED"):
-                positions[item_id] = catalog.position(item, deadline=deadline)
+                positions[item_id] = catalog.display_position(item, deadline=deadline)
         except Exception as exc:
             logger.warning("Не удалось прочитать место товара %s: %s", item_id, type(exc).__name__)
     return positions
@@ -559,6 +560,8 @@ async def _finish_positions(progress, account, gid, page, visible_ids):
         count = sum(value is not None for value in measured.values())
         note = (f"Позиции найдены: {count} из {len(visible_ids)}. Проверка без поднятия."
                 if count else "Не удалось подтвердить позиции в каталоге. Поднятия не было.")
+        if any(isinstance(value, str) for value in measured.values()):
+            note += " ≈ означает примерное место: Playerok вернул повторы."
         await render_after_background_work(progress, lambda msg: show_items(msg, gid, page, note), note)
     except Exception:
         logger.exception("Не удалось показать позиции группы %s", gid)
@@ -597,7 +600,9 @@ async def items(callback: types.CallbackQuery):
     if _position_running:
         return await show_items(callback.message, gid, page, "Другая проверка уже идёт. Позиции можно обновить чуть позже.")
     if current and now - current[0] < _POSITION_CLICK_COOLDOWN:
-        return await show_items(callback.message, gid, page, "Позиции только что проверены.")
+        note = ("Позиции только что проверены." if any(v is not None for v in current[1].values()) else
+                "Места не подтверждены. Повтори проверку через 15 секунд.")
+        return await show_items(callback.message, gid, page, note)
     _position_running.add(key)
     try:
         progress = await show_items(callback.message, gid, page, "Проверяю позиции… Поднятия не будет.")
@@ -637,7 +642,7 @@ async def show_items(message, gid, page, note=""):
         label = "место до поднятия" if position and info.get("result") == "raised" else "позиция"
         if row["id"] in recent and (info.get("last_check") or 0) <= observed_at:
             position = recent[row["id"]]
-            label = "позиция в каталоге"
+            label = "примерная позиция в каталоге" if isinstance(position, str) else "позиция в каталоге"
             if info.get("result") in (None, "position_ok", "unknown_position", "checking", "scheduled"):
                 result = "проверено без поднятия" if position is not None else "место не подтверждено"
         lines.append(f"\n{index}. <b>{escape(row['name'][:100])}</b>\n{escape(result)}; {label}: {position or '—'}\nСледующая проверка: {when}")
