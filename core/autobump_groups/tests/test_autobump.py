@@ -71,7 +71,21 @@ class ScheduleTests(unittest.TestCase):
         storage.save_config(self.config)
         self.account = Mock(id="seller")
         self.account.get_item.return_value = SimpleNamespace(id="item", name="Game", priority=Priority.PREMIUM,
-            user=SimpleNamespace(id="seller"), status=Status.APPROVED, sequence=8, raw_price=100)
+            user=SimpleNamespace(id="seller"), status=Status.APPROVED, sequence=27, raw_price=100,
+            category=SimpleNamespace(id="category"))
+        self.catalog_rank = 8
+
+        def page(category_id, count, after_cursor):
+            self.assertEqual(category_id, "category")
+            rank = self.catalog_rank
+            ids = [f"other{i}" for i in range(200)]
+            if type(rank) is int and rank > 0:
+                ids.insert(rank - 1, "item")
+            offset = int(after_cursor or 0)
+            end = offset + count
+            return SimpleNamespace(items=[SimpleNamespace(id=i) for i in ids[offset:end]],
+                                   page_info=SimpleNamespace(end_cursor=str(end), has_next_page=end < len(ids)))
+        self.account.get_items.side_effect = page
         self.account.get_item_priority_statuses.return_value = [SimpleNamespace(id="premium", type=Priority.PREMIUM, price=5)]
 
     def tick(self, time="18:00:00", day=10):
@@ -204,23 +218,24 @@ class ScheduleTests(unittest.TestCase):
 
     def test_position_comparison_is_strict(self):
         for position in (1, 5):
-            self.account.get_item.return_value.sequence = position
+            self.catalog_rank = position
             self.tick("18:00:00" if position == 1 else "18:01:00")
         self.account.increase_item_priority_status.assert_not_called()
-        self.account.get_item.return_value.sequence = 6
+        self.catalog_rank = 6
         self.tick("18:02:00")
         self.account.increase_item_priority_status.assert_called_once()
 
     def test_unknown_or_invalid_position_is_skipped(self):
         self.account.get_item.return_value.priority_position = 10
         for offset, position in enumerate((None, 0, -1, "8", True)):
-            self.account.get_item.return_value.sequence = position
+            self.catalog_rank = position
             self.tick(f"18:0{offset}:00")
         self.account.increase_item_priority_status.assert_not_called()
 
-    def test_missing_sequence_does_not_use_priority_or_listing_position(self):
+    def test_missing_catalog_rank_does_not_use_priority_or_listing_position(self):
         item = self.account.get_item.return_value
-        item.sequence = None
+        item.sequence = 8
+        self.catalog_rank = None
         item.priority_position = 10
         self.account.get_my_items.return_value = SimpleNamespace(items=[item], page_info=None)
         self.tick()
@@ -231,12 +246,13 @@ class ScheduleTests(unittest.TestCase):
         self.account.get_item_priority_statuses.assert_not_called()
         self.account.increase_item_priority_status.assert_not_called()
 
-    def test_sequence_145_used_when_priority_position_is_10(self):
+    def test_catalog_rank_used_when_internal_position_disagrees(self):
         self.group['position'] = 100
         storage.save_config(self.config)
         item = self.account.get_item.return_value
         item.priority_position = 10
-        item.sequence = 145
+        item.sequence = 27
+        self.catalog_rank = 145
         self.account.get_my_items.return_value = SimpleNamespace(items=[item], page_info=None)
         self.tick()
         self.account.get_item.assert_called_once_with(id='item')
@@ -244,19 +260,30 @@ class ScheduleTests(unittest.TestCase):
         self.account.increase_item_priority_status.assert_called_once_with('item', 'premium')
         info = storage.get_state()['items']['item']
         self.assertEqual(info['position'], 145)
-        self.assertEqual(info['position_source'], 'sequence')
+        self.assertEqual(info['position_source'], 'catalog')
 
-    def test_sequence_is_fetched_again_on_next_scheduled_check(self):
+    def test_catalog_rank_is_fetched_again_on_next_scheduled_check(self):
         item = self.account.get_item.return_value
-        item.sequence, item.priority_position = 145, 10
+        item.sequence, item.priority_position = 27, 10
+        self.catalog_rank = 145
         self.tick()
         self.assertEqual(storage.get_state()['items']['item']['position'], 145)
         self.account.increase_item_priority_status.reset_mock()
-        item.sequence = 5
+        self.catalog_rank = 5
         self.tick('18:01:00')
         self.assertEqual(self.account.get_item.call_count, 2)
         self.assertEqual(storage.get_state()['items']['item']['position'], 5)
         self.assertEqual(storage.get_state()['items']['item']['result'], 'position_ok')
+        self.account.increase_item_priority_status.assert_not_called()
+
+    def test_catalog_pagination_duplicate_is_unknown_and_never_charges(self):
+        target = self.account.get_item.return_value
+        self.account.get_items.side_effect = [
+            SimpleNamespace(items=[SimpleNamespace(id="up")],page_info=SimpleNamespace(end_cursor="a",has_next_page=True)),
+            SimpleNamespace(items=[SimpleNamespace(id="up"),target],page_info=SimpleNamespace(end_cursor="b",has_next_page=False)),
+        ]
+        self.tick()
+        self.assertEqual(storage.get_state()["items"]["item"]["result"], "unknown_position")
         self.account.increase_item_priority_status.assert_not_called()
 
     def test_remote_check_error_shown_in_state(self):
@@ -592,7 +619,8 @@ class ScheduleTests(unittest.TestCase):
                 answer=AsyncMock(), message=SimpleNamespace(answer=AsyncMock()))
             for source, position, expected in (
                 ('priority_position', 10, '—'), ('seller_listing', 1, '—'),
-                ('sequence', 145, '145'),
+                ('sequence', 145, '—'),
+                ('catalog', 145, '145'),
             ):
                 worker.record('item', position=position, position_source=source)
                 asyncio.run(menu.items(callback))
@@ -678,7 +706,6 @@ class ScheduleTests(unittest.TestCase):
         self.group['enabled'] = False
         self.config['enabled'] = False
         storage.save_config(self.config)
-        self.account.get_item.return_value.sequence = 1
         worker.record('item', next_at=ts('18:00:00', 11))
         result = worker.raise_group(self.account, self.group['id'], ts('12:00:00'))
         self.account.increase_item_priority_status.assert_called_once()
