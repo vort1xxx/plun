@@ -144,7 +144,7 @@ async def show_weekdays(message, gid, note=""):
         if day not in group.get("weekday_windows", {}):
             label += " (общее)"
         text.append(f"{name}: {label}")
-        rows.append(b(name, f"day:{gid}:{day}"))
+        rows.append(b(("⏸ " if window is None else "") + name, f"day:{gid}:{day}"))
     if note:
         text.append(escape(note))
     rows.append(b("⬅️ Назад", f"settings:{gid}"))
@@ -185,26 +185,48 @@ async def weekday_prompt(callback: types.CallbackQuery, state: FSMContext):
     )
 
 
-@router.callback_query(F.data.startswith("bg:dayset:"))
-async def weekday_mode(callback: types.CallbackQuery, state: FSMContext):
-    if not await auth_callback(callback):
-        return
-    fields = callback.data.split(":")
-    if len(fields) != 5 or fields[3] not in WEEKDAY_KEYS or fields[4] not in ("off", "default"):
-        return
-    _, _, gid, day, mode = fields
+def _set_weekday_mode(gid, day, mode):
     with LOCK:
         config = get_config()
         group = find_group(config, gid)
-        if group is not None:
-            week = group.setdefault("weekday_windows", {})
-            if mode == "off":
-                week[day] = None
-            else:
-                week.pop(day, None)
-            save_config(config)
+        if group is None:
+            return False
+        week = group.setdefault("weekday_windows", {})
+        if mode == "off":
+            week[day] = None
+        else:
+            week.pop(day, None)
+        save_config(config)
+        return True
+
+
+@router.callback_query(F.data.startswith("bg:dayset:"))
+async def weekday_mode(callback: types.CallbackQuery, state: FSMContext):
+    from aiogram.exceptions import TelegramAPIError
+
+    if not signed(callback.from_user.id):
+        return await callback.answer("Сначала авторизуйтесь в боте.", show_alert=True)
+    fields = callback.data.split(":")
+    if len(fields) != 5 or fields[3] not in WEEKDAY_KEYS or fields[4] not in ("off", "default"):
+        return await callback.answer("Откройте настройки дня заново.", show_alert=True)
+    _, _, gid, day, mode = fields
+    name = WEEKDAYS[int(day)]
+    try:
+        # A stale or slow Telegram acknowledgement must not prevent saving.
+        saved = await asyncio.to_thread(_set_weekday_mode, gid, day, mode)
+    except (OSError, ValueError):
+        logger.exception("Не удалось сохранить режим дня для группы %s", gid)
+        return await callback.answer("Настройка не сохранена. Проверьте журнал бота.", show_alert=True)
     await state.clear()
-    await show_weekdays(callback.message, gid, "Настройка сохранена.")
+    note = (f"{name}: авто-поднятие выключено." if mode == "off"
+            else f"{name}: используется общее время.")
+    try:
+        await callback.answer(note if saved else "Группа уже удалена.")
+    except TelegramAPIError:
+        logger.debug("Telegram не подтвердил нажатие кнопки расписания.")
+    if not saved:
+        return await show_main(callback.message, "Группа уже удалена.")
+    return await show_weekdays(callback.message, gid, note)
 
 
 @router.callback_query(F.data == "bg:settings")
