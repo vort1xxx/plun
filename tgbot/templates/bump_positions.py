@@ -40,7 +40,7 @@ def bump_positions_text():
 
     txt = textwrap.dedent(f"""
         <b>⬆️📊 Позиции товаров</b>
-        <blockquote><b>(?)</b> Позиции товаров, которые бот отслеживает в способе поднятия <b>По позиции</b>. Обновляются при каждой проверке.</blockquote>
+        <blockquote><b>(?)</b> Значения <code>sequence</code> из API Playerok для обычного поднятия <b>По позиции</b>. Они могут отличаться от мест в каталоге.</blockquote>
 
         <b>📊 Позиция поднятия сейчас:</b> {position}
         <b>📦 Отслеживается:</b> {len(positions)}
