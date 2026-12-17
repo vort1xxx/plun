@@ -617,6 +617,7 @@ class ScheduleTests(unittest.TestCase):
             callback = SimpleNamespace(
                 data=f"bg:items:{self.group['id']}:0", from_user=SimpleNamespace(id='admin'),
                 answer=AsyncMock(), message=SimpleNamespace(answer=AsyncMock()))
+            menu.get_playerok_bot.return_value = None
             for source, position, expected in (
                 ('priority_position', 10, '—'), ('seller_listing', 1, '—'),
                 ('sequence', 145, '—'),
@@ -625,6 +626,31 @@ class ScheduleTests(unittest.TestCase):
                 worker.record('item', position=position, position_source=source)
                 asyncio.run(menu.items(callback))
                 self.assertIn(f'позиция: {expected}\n', callback.message.answer.call_args.args[0])
+
+            async def check_positions_from_menu():
+                awaitable = []
+                real_create = asyncio.create_task
+                def collect_task(coro):
+                    t = real_create(coro)
+                    awaitable.append(t)
+                    return t
+                worker.record('item', position=27, position_source='sequence', result='position_ok', next_at=12345)
+                before = storage.get_state()
+                callback.message.answer.reset_mock()
+                callback.message.answer.return_value = callback.message
+                menu.get_playerok_bot.return_value = SimpleNamespace(account=self.account)
+                callback.data = f'bg:items:{self.group["id"]}:0'
+                with patch.object(menu.asyncio, "create_task", side_effect=collect_task):
+                    await menu.items(callback)
+                    self.assertIn("Проверяю позиции", callback.message.answer.call_args.args[0])
+                    await asyncio.gather(*awaitable)
+                self.assertIn("позиция в каталоге: 8", callback.message.answer.call_args.args[0])
+                self.assertEqual(storage.get_state(), before)
+                self.account.increase_item_priority_status.assert_not_called()
+                self.assertIn(f'bg:refreshpos:{self.group["id"]}:0', [
+                    b.callback_data for row in callback.message.answer.call_args.kwargs['reply_markup'].inline_keyboard for b in row
+                ])
+            asyncio.run(check_positions_from_menu())
 
             asyncio.run(menu.show_main(callback.message))
             rows = callback.message.answer.call_args.kwargs['reply_markup'].inline_keyboard
