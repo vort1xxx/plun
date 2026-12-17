@@ -185,70 +185,7 @@ def position_requires_bump(position, threshold):
     return position > threshold
 
 
-class CatalogPositions:
-    """Short-lived category scans in the same default order as the storefront."""
-
-    def __init__(self, account, page_size=24, max_pages=20):
-        self.account = account
-        self.page_size = page_size
-        self.max_pages = max_pages
-        self._categories = {}
-
-    def invalidate(self):
-        # A paid move can change the positions of every row in the category.
-        self._categories.clear()
-
-    def position(self, item, deadline=None):
-        """Only verified ranks are eligible for automatic raising."""
-        return self._position(item, deadline, display=False)
-
-    def display_position(self, item, deadline=None):
-        """Deduplicated estimates are available only in the read-only menu."""
-        return self._position(item, deadline, display=True)
-
-    def _position(self, item, deadline, *, display):
-        from time import monotonic
-
-        category_id = getattr(getattr(item, "category", None), "id", None)
-        item_id = getattr(item, "id", None)
-        if not isinstance(category_id, str) or not category_id or not isinstance(item_id, str) or not item_id:
-            return None
-        key = category_id, display
-        scan = self._categories.get(key)
-        now = monotonic()
-        if not scan or now - scan["time"] >= (65 if display else 15):
-            scan = {"time": now, "ids": {}, "cursor": None, "seen": set(),
-                    "pages": 0, "ended": False, "overlap": False}
-            self._categories[key] = scan
-        while item_id not in scan["ids"] and not scan["ended"] and scan["pages"] < self.max_pages:
-            if deadline is not None and monotonic() >= deadline:
-                return None
-            try:
-                page = self.account.get_items(category_id=category_id, count=self.page_size, after_cursor=scan["cursor"])
-                ids = [row.id for row in page.items]
-                info = page.page_info
-                cursor = info.end_cursor
-                follows = info.has_next_page
-                if (not all(isinstance(value, str) and value for value in ids)
-                        or type(follows) is not bool
-                        or (follows and (not ids or not isinstance(cursor, str) or not cursor or cursor in scan["seen"]))):
-                    raise ValueError("Разрыв в выдаче Playerok")
-                unique = list(dict.fromkeys(value for value in ids if value not in scan["ids"]))
-                if len(unique) != len(ids):
-                    if not display:
-                        raise ValueError("Повторы в выдаче Playerok")
-                    scan["overlap"] = True
-                start = len(scan["ids"]) + 1
-                scan["ids"].update((value, rank) for rank, value in enumerate(unique, start))
-                scan["seen"].add(cursor)
-                scan["cursor"] = cursor
-                scan["ended"] = not follows
-                scan["pages"] += 1
-            except Exception:
-                # A partial page may be shuffled. Never fall back to sequence
-                # or priorityPosition, and do not spend money on an unknown rank.
-                scan["ids"].clear()
-                scan["ended"] = True
-                return None
-        rank = scan["ids"].get(item_id)
-        return f"≈{rank}" if rank is not None and scan["overlap"] else rank
+def item_sequence(item):
+    """The seller's API sequence; it is not the public marketplace rank."""
+    value = getattr(item, "sequence", None)
+    return value if type(value) is int and value > 0 else None

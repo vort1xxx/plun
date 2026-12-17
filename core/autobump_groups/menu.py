@@ -21,7 +21,7 @@ from tgbot import callback_datas as calls
 from plbot.playerokbot import get_playerok_bot
 
 from .logic import (
-    CatalogPositions, LOCAL_TZ, WEEKDAY_KEYS, WEEKDAYS, next_check, parse_window, parse_period, period_label, window_for_day,
+    item_sequence, LOCAL_TZ, WEEKDAY_KEYS, WEEKDAYS, next_check, parse_window, parse_period, period_label, window_for_day,
 )
 from .storage import LOCK, get_config, get_state, save_config, save_state
 from .worker import builtin_enabled, runtime_status, raise_group
@@ -530,7 +530,6 @@ def _recent_positions(gid, page, now):
 
 def _lookup_menu_positions(account, visible_ids):
     """Only read rows, never mutate schedule, journal or payment state."""
-    catalog = CatalogPositions(account)
     positions = {}
     deadline = time.monotonic() + _POSITION_LOOKUP_SECONDS
     for item_id in visible_ids:
@@ -542,7 +541,7 @@ def _lookup_menu_positions(account, visible_ids):
             if (getattr(item, "id", None) == item_id
                     and str(getattr(getattr(item, "user", None), "id", "")) == str(account.id)
                     and getattr(getattr(item, "status", None), "name", None) == "APPROVED"):
-                positions[item_id] = catalog.display_position(item, deadline=deadline)
+                positions[item_id] = item_sequence(item)
         except Exception as exc:
             logger.warning("Не удалось прочитать место товара %s: %s", item_id, type(exc).__name__)
     return positions
@@ -559,9 +558,7 @@ async def _finish_positions(progress, account, gid, page, visible_ids):
         _position_cache[key] = (now, measured)
         count = sum(value is not None for value in measured.values())
         note = (f"Позиции найдены: {count} из {len(visible_ids)}. Проверка без поднятия."
-                if count else "Не удалось подтвердить позиции в каталоге. Поднятия не было.")
-        if any(isinstance(value, str) for value in measured.values()):
-            note += " ≈ означает примерное место: Playerok вернул повторы."
+                if count else "API Playerok не вернул позиции sequence. Поднятия не было.")
         await render_after_background_work(progress, lambda msg: show_items(msg, gid, page, note), note)
     except Exception:
         logger.exception("Не удалось показать позиции группы %s", gid)
@@ -588,7 +585,7 @@ async def items(callback: types.CallbackQuery):
     force = command == "refreshpos"
     now = time.time()
     state = get_state()["items"]
-    has_missing = any(state.get(i, {}).get("position_source") != "catalog" for i in visible_ids)
+    has_missing = any(state.get(i, {}).get("position_source") != "api_sequence" for i in visible_ids)
     need = force or (has_missing and not _recent_positions(gid, page, now))
     bot = get_playerok_bot() if visible_ids and need else None
     account = getattr(bot, "account", None)
@@ -627,11 +624,11 @@ async def show_items(message, gid, page, note=""):
     observed_at = _position_cache.get((gid, page), (0, {}))[0]
     for index, row in enumerate(display_items[page * 5:page * 5 + 5], page * 5 + 1):
         info = state.get(row["id"], {})
-        # Old sequence and seller-only ranks are not market positions.
-        position = info.get("position") if info.get("position_source") == "catalog" else None
+        # Do not display previously stored ranks from another method.
+        position = info.get("position") if info.get("position_source") == "api_sequence" else None
         result = RESULTS.get(info.get("result"), "ещё не проверялся")
         if info.get("result") == "position_ok" and position is None:
-            result = "ожидается проверка в каталоге"
+            result = "ожидается проверка через API"
         if info.get('result') == 'check_error':
             result += f" ({info.get('error', 'неизвестная ошибка')})"
         when = "поднятие по группам на паузе"
@@ -639,10 +636,10 @@ async def show_items(message, gid, page, note=""):
             scheduled = next_check(max(now, info.get("next_at") or 0), group)
             when = ("в расписании нет включённых дней" if scheduled is None
                     else datetime.fromtimestamp(scheduled, LOCAL_TZ).strftime("%d.%m %H:%M:%S") + " (Калининград)")
-        label = "место до поднятия" if position and info.get("result") == "raised" else "позиция"
+        label = "sequence до поднятия" if position and info.get("result") == "raised" else "позиция по API (sequence)"
         if row["id"] in recent and (info.get("last_check") or 0) <= observed_at:
             position = recent[row["id"]]
-            label = "примерная позиция в каталоге" if isinstance(position, str) else "позиция в каталоге"
+            label = "позиция по API (sequence)"
             if info.get("result") in (None, "position_ok", "unknown_position", "checking", "scheduled"):
                 result = "проверено без поднятия" if position is not None else "место не подтверждено"
         lines.append(f"\n{index}. <b>{escape(row['name'][:100])}</b>\n{escape(result)}; {label}: {position or '—'}\nСледующая проверка: {when}")
