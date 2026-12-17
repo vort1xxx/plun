@@ -554,6 +554,7 @@ class ScheduleTests(unittest.TestCase):
         overrides = {
             PACKAGE + '.worker': worker,
             'aiogram': module('aiogram', F=Filter(), Router=Router, types=SimpleNamespace(Message=object, CallbackQuery=object)),
+            'aiogram.exceptions': module('aiogram.exceptions', TelegramAPIError=type('TelegramAPIError', (Exception,), {})),
             'aiogram.filters': module('aiogram.filters', Command=lambda name: name),
             'aiogram.fsm.context': module('aiogram.fsm.context', FSMContext=object),
             'aiogram.fsm.state': module('aiogram.fsm.state', State=object, StatesGroup=object),
@@ -625,10 +626,20 @@ class ScheduleTests(unittest.TestCase):
             asyncio.run(menu.edit_value(message, state))
             self.assertEqual(storage.get_config()["groups"][0]["weekday_windows"], {"1": message.text})
             self.assertIn("Вторник: 19:00–22:00", message.answer.call_args.args[0])
-            callback.data = f'bg:dayset:{self.group["id"]}:1:off'
+            callback.data = f'bg:dayset:{self.group["id"]}:3:off'
+            # Tap a real weekday button action even when Telegram refuses to
+            # acknowledge the callback. Saving and rendering must still finish.
+            callback.answer.side_effect = overrides["aiogram.exceptions"].TelegramAPIError("query is too old")
             asyncio.run(menu.weekday_mode(callback, state))
-            self.assertIsNone(storage.get_config()["groups"][0]["weekday_windows"]["1"])
-            self.assertIn("Вторник: выключено", callback.message.answer.call_args.args[0])
+            overrides_after = storage.get_config()["groups"][0]["weekday_windows"]
+            self.assertEqual(overrides_after, {"1": message.text, "3": None})
+            self.assertIn("Четверг: выключено", callback.message.answer.call_args.args[0])
+            self.assertIn("⏸ Четверг", [button.text for row in
+                callback.message.answer.call_args.kwargs["reply_markup"].inline_keyboard for button in row])
+            callback.answer.side_effect = None
+            callback.data = f'bg:dayset:{self.group["id"]}:3:default'
+            asyncio.run(menu.weekday_mode(callback, state))
+            self.assertEqual(storage.get_config()["groups"][0]["weekday_windows"], {"1": message.text})
             callback.data = f'bg:dayset:{self.group["id"]}:1:default'
             asyncio.run(menu.weekday_mode(callback, state))
             self.assertNotIn("weekday_windows", storage.get_config()["groups"][0])
