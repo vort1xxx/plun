@@ -71,21 +71,8 @@ class ScheduleTests(unittest.TestCase):
         storage.save_config(self.config)
         self.account = Mock(id="seller")
         self.account.get_item.return_value = SimpleNamespace(id="item", name="Game", priority=Priority.PREMIUM,
-            user=SimpleNamespace(id="seller"), status=Status.APPROVED, sequence=27, raw_price=100,
+            user=SimpleNamespace(id="seller"), status=Status.APPROVED, sequence=8, raw_price=100,
             category=SimpleNamespace(id="category"))
-        self.catalog_rank = 8
-
-        def page(category_id, count, after_cursor):
-            self.assertEqual(category_id, "category")
-            rank = self.catalog_rank
-            ids = [f"other{i}" for i in range(480)]
-            if type(rank) is int and rank > 0:
-                ids.insert(rank - 1, "item")
-            offset = int(after_cursor or 0)
-            end = offset + count
-            return SimpleNamespace(items=[SimpleNamespace(id=i) for i in ids[offset:end]],
-                                   page_info=SimpleNamespace(end_cursor=str(end), has_next_page=end < len(ids)))
-        self.account.get_items.side_effect = page
         self.account.get_item_priority_statuses.return_value = [SimpleNamespace(id="premium", type=Priority.PREMIUM, price=5)]
 
     def tick(self, time="18:00:00", day=10):
@@ -218,94 +205,61 @@ class ScheduleTests(unittest.TestCase):
 
     def test_position_comparison_is_strict(self):
         for position in (1, 5):
-            self.catalog_rank = position
+            self.account.get_item.return_value.sequence = position
             self.tick("18:00:00" if position == 1 else "18:01:00")
         self.account.increase_item_priority_status.assert_not_called()
-        self.catalog_rank = 6
+        self.account.get_item.return_value.sequence = 6
         self.tick("18:02:00")
         self.account.increase_item_priority_status.assert_called_once()
 
     def test_unknown_or_invalid_position_is_skipped(self):
         self.account.get_item.return_value.priority_position = 10
         for offset, position in enumerate((None, 0, -1, "8", True)):
-            self.catalog_rank = position
+            self.account.get_item.return_value.sequence = position
             self.tick(f"18:0{offset}:00")
         self.account.increase_item_priority_status.assert_not_called()
 
-    def test_missing_catalog_rank_does_not_use_priority_or_listing_position(self):
+    def test_missing_sequence_does_not_use_priority_or_catalog(self):
         item = self.account.get_item.return_value
-        item.sequence = 8
-        self.catalog_rank = None
-        item.priority_position = 10
-        self.account.get_my_items.return_value = SimpleNamespace(items=[item], page_info=None)
+        item.sequence = None
+        item.priority_position = 999
         self.tick()
         info = storage.get_state()['items']['item']
         self.assertEqual(info['result'], 'unknown_position')
         self.assertIsNone(info['position'])
-        self.account.get_my_items.assert_not_called()
+        self.account.get_items.assert_not_called()
         self.account.get_item_priority_statuses.assert_not_called()
         self.account.increase_item_priority_status.assert_not_called()
 
-    def test_catalog_rank_used_when_internal_position_disagrees(self):
-        self.group['position'] = 100
-        storage.save_config(self.config)
+    def test_check_compares_sequence_and_does_not_query_catalog(self):
         item = self.account.get_item.return_value
-        item.priority_position = 10
-        item.sequence = 27
-        self.catalog_rank = 145
-        self.account.get_my_items.return_value = SimpleNamespace(items=[item], page_info=None)
+        item.sequence, item.priority_position = 27, 1
         self.tick()
         self.account.get_item.assert_called_once_with(id='item')
-        self.account.get_my_items.assert_not_called()
+        self.account.get_items.assert_not_called()
         self.account.increase_item_priority_status.assert_called_once_with('item', 'premium')
         info = storage.get_state()['items']['item']
-        self.assertEqual(info['position'], 145)
-        self.assertEqual(info['position_source'], 'catalog')
+        self.assertEqual(info['position'], 27)
+        self.assertEqual(info['position_source'], 'api_sequence')
 
-    def test_catalog_rank_is_fetched_again_on_next_scheduled_check(self):
+    def test_sequence_is_fetched_again_on_next_scheduled_check(self):
         item = self.account.get_item.return_value
         item.sequence, item.priority_position = 27, 10
-        self.catalog_rank = 145
         self.tick()
-        self.assertEqual(storage.get_state()['items']['item']['position'], 145)
+        self.assertEqual(storage.get_state()['items']['item']['position'], 27)
         self.account.increase_item_priority_status.reset_mock()
-        self.catalog_rank = 5
+        item.sequence = 5
         self.tick('18:01:00')
         self.assertEqual(self.account.get_item.call_count, 2)
         self.assertEqual(storage.get_state()['items']['item']['position'], 5)
         self.assertEqual(storage.get_state()['items']['item']['result'], 'position_ok')
         self.account.increase_item_priority_status.assert_not_called()
 
-    def test_catalog_pagination_duplicate_is_unknown_and_never_charges(self):
-        target = self.account.get_item.return_value
-        self.account.get_items.side_effect = [
-            SimpleNamespace(items=[SimpleNamespace(id="up")],page_info=SimpleNamespace(end_cursor="a",has_next_page=True)),
-            SimpleNamespace(items=[SimpleNamespace(id="up"),target],page_info=SimpleNamespace(end_cursor="b",has_next_page=False)),
-        ]
+    def test_mismatched_response_id_never_raises(self):
+        self.account.get_item.return_value.id = "different"
         self.tick()
-        self.assertEqual(storage.get_state()["items"]["item"]["result"], "unknown_position")
+        self.assertEqual(storage.get_state()["items"]["item"]["result"], "not_owned")
         self.account.increase_item_priority_status.assert_not_called()
-
-    def test_display_rank_deduplicates_but_strict_scan_stays_separate(self):
-        target = self.account.get_item.return_value
-        first = SimpleNamespace(items=[SimpleNamespace(id="up")],
-                                page_info=SimpleNamespace(end_cursor="a", has_next_page=True))
-        second = SimpleNamespace(items=[SimpleNamespace(id="up"), target],
-                                 page_info=SimpleNamespace(end_cursor="b", has_next_page=False))
-        self.account.get_items.side_effect = [first, second, first, second]
-        catalog = logic.CatalogPositions(self.account)
-        self.assertEqual(catalog.display_position(target), "≈2")
-        self.assertIsNone(catalog.position(target))
-        self.account.increase_item_priority_status.assert_not_called()
-
-    def test_display_rank_rejects_repeated_cursor(self):
-        target = self.account.get_item.return_value
-        first = SimpleNamespace(items=[SimpleNamespace(id="up")],
-                                page_info=SimpleNamespace(end_cursor="a", has_next_page=True))
-        second = SimpleNamespace(items=[SimpleNamespace(id="up"), target],
-                                 page_info=SimpleNamespace(end_cursor="a", has_next_page=True))
-        self.account.get_items.side_effect = [first, second]
-        self.assertIsNone(logic.CatalogPositions(self.account).display_position(target))
 
     def test_remote_check_error_shown_in_state(self):
         self.account.get_item.side_effect = ConnectionError()
@@ -642,14 +596,14 @@ class ScheduleTests(unittest.TestCase):
             for source, position, expected in (
                 ('priority_position', 10, '—'), ('seller_listing', 1, '—'),
                 ('sequence', 145, '—'),
-                ('catalog', 145, '145'),
+                ('catalog', 145, '—'), ('api_sequence', 145, '145'),
             ):
                 worker.record('item', position=position, position_source=source)
                 asyncio.run(menu.items(callback))
-                self.assertIn(f'позиция: {expected}\n', callback.message.answer.call_args.args[0])
+                self.assertIn(f'позиция по API (sequence): {expected}\n', callback.message.answer.call_args.args[0])
 
             async def check_positions_from_menu():
-                self.catalog_rank = 275
+                self.account.get_item.return_value.sequence = 275
                 self.account.get_items.reset_mock()
                 awaitable = []
                 real_create = asyncio.create_task
@@ -667,22 +621,16 @@ class ScheduleTests(unittest.TestCase):
                     await menu.items(callback)
                     self.assertIn("Проверяю позиции", callback.message.answer.call_args.args[0])
                     await asyncio.gather(*awaitable)
-                self.assertIn("позиция в каталоге: 275", callback.message.answer.call_args.args[0])
-                self.assertEqual(self.account.get_items.call_count, 12)
-                original = self.account.get_items.side_effect
-                def overlapping_page(**kwargs):
-                    page = original(**kwargs)
-                    if kwargs["after_cursor"] == "24":
-                        page.items[0] = SimpleNamespace(id="other23")
-                    return page
-                self.account.get_items.side_effect = overlapping_page
+                self.assertIn("позиция по API (sequence): 275", callback.message.answer.call_args.args[0])
+                self.account.get_items.assert_not_called()
+                self.account.get_item.return_value.sequence = None
                 menu._position_cache.clear()
                 callback.data = f'bg:refreshpos:{self.group["id"]}:0'
                 with patch.object(menu.asyncio, "create_task", side_effect=collect_task):
                     await menu.items(callback)
                     await asyncio.gather(*awaitable)
-                self.assertIn("примерная позиция в каталоге: ≈274", callback.message.answer.call_args.args[0])
-                self.assertIn("Playerok вернул повторы", callback.message.answer.call_args.args[0])
+                self.assertIn("позиция по API (sequence): —", callback.message.answer.call_args.args[0])
+                self.assertIn("API Playerok не вернул", callback.message.answer.call_args.args[0])
                 self.assertEqual(storage.get_state(), before)
                 self.account.increase_item_priority_status.assert_not_called()
                 self.assertIn(f'bg:refreshpos:{self.group["id"]}:0', [
@@ -802,9 +750,9 @@ class ScheduleTests(unittest.TestCase):
         self.group['items'] += [dict(id='second', name='Second'), dict(id='third', name='Third')]
         storage.save_config(self.config)
         first = self.account.get_item.return_value
-        second = SimpleNamespace(**vars(first))
-        second.status = Status.SOLD
-        self.account.get_item.side_effect = [ConnectionError(), second, first]
+        second = SimpleNamespace(**(vars(first) | {"id": "second", "status": Status.SOLD}))
+        third = SimpleNamespace(**(vars(first) | {"id": "third"}))
+        self.account.get_item.side_effect = [ConnectionError(), second, third]
         result = worker.raise_group(self.account, self.group['id'], ts('12:00:00'))
         self.assertEqual(result, dict(raised=1, skipped=1, errors=1, uncertain=0))
         self.account.increase_item_priority_status.assert_called_once_with('third', 'premium')
