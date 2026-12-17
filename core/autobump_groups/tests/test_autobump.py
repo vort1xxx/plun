@@ -78,7 +78,7 @@ class ScheduleTests(unittest.TestCase):
         def page(category_id, count, after_cursor):
             self.assertEqual(category_id, "category")
             rank = self.catalog_rank
-            ids = [f"other{i}" for i in range(200)]
+            ids = [f"other{i}" for i in range(480)]
             if type(rank) is int and rank > 0:
                 ids.insert(rank - 1, "item")
             offset = int(after_cursor or 0)
@@ -628,6 +628,8 @@ class ScheduleTests(unittest.TestCase):
                 self.assertIn(f'позиция: {expected}\n', callback.message.answer.call_args.args[0])
 
             async def check_positions_from_menu():
+                self.catalog_rank = 275
+                self.account.get_items.reset_mock()
                 awaitable = []
                 real_create = asyncio.create_task
                 def collect_task(coro):
@@ -644,7 +646,8 @@ class ScheduleTests(unittest.TestCase):
                     await menu.items(callback)
                     self.assertIn("Проверяю позиции", callback.message.answer.call_args.args[0])
                     await asyncio.gather(*awaitable)
-                self.assertIn("позиция в каталоге: 8", callback.message.answer.call_args.args[0])
+                self.assertIn("позиция в каталоге: 275", callback.message.answer.call_args.args[0])
+                self.assertEqual(self.account.get_items.call_count, 12)
                 self.assertEqual(storage.get_state(), before)
                 self.account.increase_item_priority_status.assert_not_called()
                 self.assertIn(f'bg:refreshpos:{self.group["id"]}:0', [
