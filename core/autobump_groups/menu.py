@@ -536,9 +536,11 @@ async def items(callback: types.CallbackQuery):
     lines, rows = ["📦 <b>Товары группы</b>"], []
     for index, row in enumerate(display_items[page * 5:page * 5 + 5], page * 5 + 1):
         info = state.get(row["id"], {})
-        # Older versions saved priority_position or an index in the seller list.
-        position = info.get("position") if info.get("position_source") == "sequence" else None
+        # Old sequence and seller-only ranks are not market positions.
+        position = info.get("position") if info.get("position_source") == "catalog" else None
         result = RESULTS.get(info.get("result"), "ещё не проверялся")
+        if info.get("result") == "position_ok" and position is None:
+            result = "ожидается проверка в каталоге"
         if info.get('result') == 'check_error':
             result += f" ({info.get('error', 'неизвестная ошибка')})"
         when = "поднятие по группам на паузе"
@@ -546,7 +548,8 @@ async def items(callback: types.CallbackQuery):
             scheduled = next_check(max(now, info.get("next_at") or 0), group)
             when = ("в расписании нет включённых дней" if scheduled is None
                     else datetime.fromtimestamp(scheduled, LOCAL_TZ).strftime("%d.%m %H:%M:%S") + " (Калининград)")
-        lines.append(f"\n{index}. <b>{escape(row['name'][:100])}</b>\n{escape(result)}; позиция: {position or '—'}\nСледующая проверка: {when}")
+        label = "место до поднятия" if position and info.get("result") == "raised" else "позиция"
+        lines.append(f"\n{index}. <b>{escape(row['name'][:100])}</b>\n{escape(result)}; {label}: {position or '—'}\nСледующая проверка: {when}")
         rows.append(b(f"🗑 Убрать товар {index}", f"remove:{gid}:{item_token(row)}"))
         if info.get("uncertain"):
             rows.append(b(f"⚠️ Проверил списание: товар {index}", f"reset:{gid}:{item_token(row)}"))

@@ -185,12 +185,53 @@ def position_requires_bump(position, threshold):
     return position > threshold
 
 
-def item_position(item):
-    # Match PlayerokBot.check_items_positions: read sequence from get_item.
-    # priority_position and the item's index in get_my_items are not substitutes.
-    position = getattr(item, "sequence", None)
-    if type(position) is int and position > 0:
-        return position, "sequence"
-    return None, ""
+class CatalogPositions:
+    """Short-lived category scans in the same default order as the storefront."""
 
+    def __init__(self, account, page_size=24, max_pages=10):
+        self.account = account
+        self.page_size = page_size
+        self.max_pages = max_pages
+        self._categories = {}
 
+    def invalidate(self):
+        # A paid move can change the positions of every row in the category.
+        self._categories.clear()
+
+    def position(self, item):
+        from time import monotonic
+
+        category_id = getattr(getattr(item, "category", None), "id", None)
+        item_id = getattr(item, "id", None)
+        if not isinstance(category_id, str) or not category_id or not isinstance(item_id, str) or not item_id:
+            return None
+        scan = self._categories.get(category_id)
+        now = monotonic()
+        if not scan or now - scan["time"] >= 15:
+            scan = {"time": now, "ids": {}, "cursor": None, "seen": set(), "pages": 0, "ended": False}
+            self._categories[category_id] = scan
+        while item_id not in scan["ids"] and not scan["ended"] and scan["pages"] < self.max_pages:
+            try:
+                page = self.account.get_items(category_id=category_id, count=self.page_size, after_cursor=scan["cursor"])
+                ids = [row.id for row in page.items]
+                info = page.page_info
+                cursor = info.end_cursor
+                follows = info.has_next_page
+                if (not all(isinstance(value, str) and value for value in ids)
+                        or len(set(ids)) != len(ids) or set(ids) & scan["ids"].keys()
+                        or type(follows) is not bool
+                        or (follows and (not ids or not isinstance(cursor, str) or not cursor or cursor in scan["seen"]))):
+                    raise ValueError("Разрыв в выдаче Playerok")
+                start = len(scan["ids"]) + 1
+                scan["ids"].update((value, rank) for rank,value in enumerate(ids,start))
+                scan["seen"].add(cursor)
+                scan["cursor"] = cursor
+                scan["ended"] = not follows
+                scan["pages"] += 1
+            except Exception:
+                # A partial page may be shuffled. Never fall back to sequence
+                # or priorityPosition, and do not spend money on an unknown rank.
+                scan["ids"].clear()
+                scan["ended"] = True
+                return None
+        return scan["ids"].get(item_id)

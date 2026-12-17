@@ -9,7 +9,7 @@ import requests
 from playerokapi.enums import ItemStatuses, PriorityTypes
 from settings import Settings as MainSettings
 
-from .logic import active_window, next_check, item_position, money, position_requires_bump
+from .logic import active_window, next_check, CatalogPositions, money, position_requires_bump
 from .meta import NAME
 from .storage import LOCK, get_config, get_state, save_state
 
@@ -123,7 +123,7 @@ def holdboost_skip_reason():
         return "holdboost_unavailable"
 
 
-def process_item(account, group, row, now=None, manual=False):
+def process_item(account, group, row, now=None, manual=False, catalog=None):
     clock = time.time if now is None else lambda: now
     timestamp = clock()
     window = active_window(timestamp, group)
@@ -166,7 +166,10 @@ def process_item(account, group, row, now=None, manual=False):
     if not manual and getattr(item, "priority", PriorityTypes.DEFAULT) == PriorityTypes.DEFAULT:
         record(item_id, result="default_priority")
         return
-    position, source = item_position(item)
+    if catalog is None and not manual:
+        catalog = CatalogPositions(account)
+    position = None if manual else catalog.position(item)
+    source = "catalog" if position is not None else None
     record(item_id, position=position, position_source=source)
     needed = position_requires_bump(position, group["position"])
     if not manual and needed is not True:
@@ -197,6 +200,8 @@ def process_item(account, group, row, now=None, manual=False):
             record(item_id, result="outside_window", position=position)
             return
         record(item_id, uncertain=True, result="attempting", attempted_at=clock(), quoted_price=str(status.price), position=position)
+    if catalog is not None:
+        catalog.invalidate()
     try:
         account.increase_item_priority_status(item_id, status.id)
     except Exception as exc:
@@ -256,6 +261,7 @@ def tick(account, now=None):
         config = get_config()
         if not ACTIVE.is_set() or not config["enabled"] or builtin_enabled():
             return
+        catalog = CatalogPositions(account)
         for group in config["groups"]:
             if not group["enabled"] or active_window(time.time() if now is None else now, group) is None:
                 continue
@@ -263,7 +269,7 @@ def tick(account, now=None):
                 if group_current(group["id"], row["id"]) is None:
                     break
                 try:
-                    process_item(account, group, row, now)
+                    process_item(account, group, row, now, catalog=catalog)
                 except Exception as exc:
                     try:
                         record(row['id'], result='check_error', error=type(exc).__name__)
