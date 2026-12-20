@@ -370,6 +370,10 @@ class PlayerokBot:
         )
 
     def bump_item(self, item: ItemProfile | MyItem, reason: str | None = None):
+        # Separately scheduled lots must not also be promoted by this loop.
+        from core.autobump_groups.worker import holdboost_claims_item
+        if holdboost_claims_item(item.id):
+            return False
         try:
             name_frmtd = item.name[:32] + ("..." if len(item.name) > 32 else "")
 
@@ -386,6 +390,8 @@ class PlayerokBot:
                     raise Exception("PREMIUM статус не найден")
                 
                 time.sleep(1)
+                if holdboost_claims_item(item.id):
+                    return False
                 self.account.increase_item_priority_status(item.id, prem_status.id)
 
                 with self.bump_lock:
