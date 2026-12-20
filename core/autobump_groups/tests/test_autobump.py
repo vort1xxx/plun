@@ -61,6 +61,9 @@ class ScheduleTests(unittest.TestCase):
         settings.Settings.get.return_value = {}
         worker.ACTIVE.set()
         self.addCleanup(worker.ACTIVE.clear)
+        enabled_patch = patch.object(worker, "holdboost_module_enabled", return_value=True)
+        enabled_patch.start()
+        self.addCleanup(enabled_patch.stop)
         sleep_patch = patch.object(worker.time, "sleep")
         sleep_patch.start()
         self.addCleanup(sleep_patch.stop)
@@ -77,6 +80,130 @@ class ScheduleTests(unittest.TestCase):
 
     def tick(self, time="18:00:00", day=10):
         worker.tick(self.account, ts(time, day))
+
+    def dedicated(self, *rows, enabled=True):
+        return {
+            "holdboost": {"api_key": "test-key-not-real", "base_url": "https://api.holdboost.store"},
+            "bump_schedule": {
+                "enabled": enabled, "window_start": "18:00", "window_end": "20:00",
+                "check_interval_seconds": 60, "position": 5,
+            },
+            "boost_mappings": [
+                {"item_id": item, "item_name": item, "amount": amount,
+                 "boost_months": term, "guard_bump": True}
+                for item, amount, term in rows
+            ],
+        }
+
+    def dedicated_api(self, balance, stock, price):
+        def read(base, key, path):
+            if path == "/v1/external/profile":
+                self.assertEqual(key, "test-key-not-real")
+                return {"apiBalance": balance, "balance": 10000}
+            if path == "/v1/external/stock":
+                self.assertEqual(key, "test-key-not-real")
+                return stock
+            if path == "/v1/boosts/prices":
+                self.assertIsNone(key)
+                if isinstance(price, Exception):
+                    raise price
+                return price
+            self.fail(f"Unexpected endpoint: {path}")
+        return patch.object(worker, "holdboost_read", side_effect=read)
+
+    def test_dedicated_runs_without_any_group_or_builtin_schedule(self):
+        storage.save_config({"enabled": False, "groups": []})
+        cfg = self.dedicated(("item", 7, 1))
+        with patch.object(worker, "holdboost_configuration", return_value=cfg), \
+                self.dedicated_api(87.5, {"month1": 7}, {"month1": 12.5}) as api:
+            self.tick("17:59:59")
+            self.account.increase_item_priority_status.assert_not_called()
+            self.tick()
+            self.assertEqual(api.call_count, 3)
+        self.account.increase_item_priority_status.assert_called_once_with("item", "premium")
+        self.assertEqual(storage.get_state()["items"]["item"]["group_id"], worker.HOLDBOOST_GROUP_ID)
+        self.assertEqual(worker.holdboost_bump_status("item"), "товар поднят")
+
+    def test_enabled_dedicated_schedule_filters_same_item_from_old_group(self):
+        cfg = self.dedicated(("item", 7, 1))
+        cfg["bump_schedule"]["window_start"] = "19:00"
+        with patch.object(worker, "holdboost_configuration", return_value=cfg), \
+                self.dedicated_api(90, {"month1": 7}, {"month1": 12}):
+            self.tick()
+            self.account.get_item.assert_not_called()
+            self.tick("19:00:00")
+        self.account.increase_item_priority_status.assert_called_once()
+
+    def test_dedicated_can_run_with_ordinary_scheduler_enabled(self):
+        cfg = self.dedicated(("item", 7, 1))
+        with patch.object(worker, "holdboost_configuration", return_value=cfg), \
+                patch.object(worker, "builtin_enabled", return_value=True), \
+                self.dedicated_api(90, {"month1": 7}, {"month1": 12}):
+            self.assertTrue(worker.holdboost_claims_item("item"))
+            self.assertFalse(worker.holdboost_claims_item("other"))
+            self.tick()
+        self.account.increase_item_priority_status.assert_called_once()
+
+    def test_disabled_schedule_never_promotes_a_newly_selected_item(self):
+        storage.save_config({"enabled": False, "groups": []})
+        cfg = self.dedicated(("item", 7, 1), enabled=False)
+        with patch.object(worker, "holdboost_configuration", return_value=cfg), \
+                patch.object(worker, "holdboost_read") as api:
+            self.assertFalse(worker.holdboost_claims_item("item"))
+            self.tick()
+            api.assert_not_called()
+        self.account.increase_item_priority_status.assert_not_called()
+
+    def test_disabled_module_cannot_charge_for_a_dedicated_lot(self):
+        cfg = self.dedicated(("item", 7, 1))
+        with patch.object(worker, "holdboost_configuration", return_value=cfg), \
+                patch.object(worker, "holdboost_module_enabled", return_value=False), \
+                patch.object(worker, "holdboost_read") as api:
+            self.tick()
+            api.assert_not_called()
+        self.account.increase_item_priority_status.assert_not_called()
+
+    def test_dedicated_uses_only_selected_term_and_fails_closed(self):
+        cfg = self.dedicated(("item", 14, 3))
+        cases = [
+            (10000, {"month1": 999, "month3": 13}, {"month3": 30}, "hb_low_stock"),
+            (419.99, {"month3": 14}, {"month3": 30}, "hb_low_balance"),
+            (10000, {"month3": 14}, {"month1": 9}, "hb_no_price"),
+            (10000, {"month3": 14}, {"month3": "30"}, "hb_no_price"),
+            (10000, {"month3": 14}, {"month3": 0}, "hb_no_price"),
+            (10000, {"month3": 14}, worker.requests.Timeout(), "hb_no_price"),
+        ]
+        with patch.object(worker, "holdboost_configuration", return_value=cfg):
+            for i, (balance, stock, price, expected) in enumerate(cases):
+                with self.subTest(expected=expected), self.dedicated_api(balance, stock, price):
+                    self.tick(f"18:0{i}:00")
+                    self.assertEqual(storage.get_state()["items"]["item"]["result"], expected)
+                    self.account.increase_item_priority_status.assert_not_called()
+            with self.dedicated_api(420, {"month3": 14}, {"month3": 30}):
+                self.tick("18:06:00")
+        self.account.increase_item_priority_status.assert_called_once()
+
+    def test_dedicated_does_not_count_one_balance_for_two_lots(self):
+        storage.save_config({"enabled": False, "groups": []})
+        cfg = self.dedicated(("item", 7, 1), ("second", 7, 3))
+        base = vars(self.account.get_item.return_value)
+        self.account.get_item.side_effect = lambda *, id: SimpleNamespace(**{**base, "id": id})
+        with patch.object(worker, "holdboost_configuration", return_value=cfg), \
+                self.dedicated_api(210, {"month1": 7, "month3": 7}, {"month1": 12, "month3": 30}):
+            self.tick()
+        self.account.increase_item_priority_status.assert_called_once_with("item", "premium")
+        self.assertEqual(storage.get_state()["items"]["second"]["result"], "hb_low_balance")
+
+    def test_dedicated_does_not_count_one_stock_for_two_lots(self):
+        storage.save_config({"enabled": False, "groups": []})
+        cfg = self.dedicated(("item", 7, 1), ("second", 7, 1))
+        base = vars(self.account.get_item.return_value)
+        self.account.get_item.side_effect = lambda *, id: SimpleNamespace(**{**base, "id": id})
+        with patch.object(worker, "holdboost_configuration", return_value=cfg), \
+                self.dedicated_api(1000, {"month1": 13}, {"month1": 12}):
+            self.tick()
+        self.account.increase_item_priority_status.assert_called_once_with("item", "premium")
+        self.assertIn("доступно 6", worker.holdboost_bump_status("second"))
 
     def test_period_parser(self):
         for text, seconds in (("30 сек", 30), ("30 мин", 1800), ("2 ч", 7200), ("1 д", 86400), ("15", 900)):
