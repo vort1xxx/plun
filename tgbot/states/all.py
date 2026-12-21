@@ -41,6 +41,7 @@ class SettingsStates(StatesGroup):
     waiting_for_tg_custom_api_url = State()
 
     waiting_for_auto_withdrawal_interval = State()
+    waiting_for_auto_withdrawal_threshold = State()
     waiting_for_sbp_bank_phone_number = State()
     waiting_for_usdt_address = State()
 
