@@ -32,6 +32,7 @@ from core.handlers import (
     call_bot_event, 
     call_playerok_event
 )
+from core.withdrawal_threshold import DEFAULT_THRESHOLD_RUB, MIN_THRESHOLD_RUB, can_auto_withdraw
 from settings import DATA, Settings as sett
 from logging import getLogger
 from data import Data as data
@@ -842,28 +843,41 @@ class PlayerokBot:
         except Exception as e:
             logger.error(f"{Fore.LIGHTRED_EX}Ошибка при восстановлении истёкших товаров: {Fore.WHITE}{e}")
 
-    def request_withdrawal(self) -> bool:
+    def request_withdrawal(self, *, automatic: bool = False) -> tuple:
+        balance = 0
         try:
-            self.config["playerok"]["auto_withdrawal"]["last_time"] = datetime.now().isoformat()
-            sett.set("config", self.config)
+            config = sett.get("config") if automatic else self.config
+            current = config["playerok"]["auto_withdrawal"]
+            if automatic and not current["enabled"]:
+                return False, 0, None
+            current["last_time"] = datetime.now().isoformat()
+            sett.set("config", config)
+            if automatic:
+                self.config = config
             
             self.account = self.account.get()
 
             balance = self.account.profile.balance.withdrawable if self.account.profile.balance else 0
-            if balance <= 500:
+            if automatic:
+                current = sett.get("config")["playerok"]["auto_withdrawal"]
+                if not current["enabled"] or not can_auto_withdraw(
+                    balance, current.get("threshold_rub", DEFAULT_THRESHOLD_RUB)
+                ):
+                    return False, balance, None
+            elif balance <= MIN_THRESHOLD_RUB:
                 raise Exception("Слишком маленький баланс. Транзакция должна быть на сумму от 500₽")
             
-            if self.config["playerok"]["auto_withdrawal"]["credentials_type"] == "card":
+            if current["credentials_type"] == "card":
                 provider = TransactionProviderIds.BANK_CARD_RU
-                account = self.config["playerok"]["auto_withdrawal"]["card_id"]
+                account = current["card_id"]
                 sbp_bank_member_id = None
-            elif self.config["playerok"]["auto_withdrawal"]["credentials_type"] == "sbp":
+            elif current["credentials_type"] == "sbp":
                 provider = TransactionProviderIds.SBP
-                account = self.config["playerok"]["auto_withdrawal"]["sbp_phone_number"]
-                sbp_bank_member_id = self.config["playerok"]["auto_withdrawal"]["sbp_bank_id"]
-            elif self.config["playerok"]["auto_withdrawal"]["credentials_type"] == "usdt":
+                account = current["sbp_phone_number"]
+                sbp_bank_member_id = current["sbp_bank_id"]
+            elif current["credentials_type"] == "usdt":
                 provider = TransactionProviderIds.USDT
-                account = self.config["playerok"]["auto_withdrawal"]["usdt_address"]
+                account = current["usdt_address"]
                 sbp_bank_member_id = None
             
             trans = self.account.request_withdrawal(
@@ -1060,7 +1074,7 @@ class PlayerokBot:
                         self.config["playerok"]["auto_withdrawal"]["interval"]
                     )
                 ):
-                    self.request_withdrawal()
+                    self.request_withdrawal(automatic=True)
                 time.sleep(3)
 
         Thread(target=endless_loop, daemon=True).start()

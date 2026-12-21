@@ -2,6 +2,7 @@ import os
 import json
 import copy
 import tempfile
+from core.withdrawal_threshold import DEFAULT_THRESHOLD_RUB
 from dataclasses import dataclass
 
 
@@ -59,6 +60,7 @@ CONFIG = SettingsFile(
             },
             "auto_withdrawal": {
                 "enabled": False,
+                "threshold_rub": DEFAULT_THRESHOLD_RUB,
                 "interval": 86400,
                 "last_time": "",
                 "credentials_type": "",

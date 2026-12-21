@@ -4,6 +4,7 @@ from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 from playerokapi.types import UserBankCard, SBPBankMember
 from settings import Settings as sett
+from core.withdrawal_threshold import DEFAULT_THRESHOLD_RUB
 from utils import get_event_next_time
 
 from .. import callback_datas as calls
@@ -44,6 +45,7 @@ def withdrawal_text(card: UserBankCard = None, sbp_bank: SBPBankMember = None):
 
         <b>💡 Включено:</b> {enabled}
         <b>⏰ Интервал:</b> {interval} сек.
+        <b>💰 Порог:</b> строго больше {config["playerok"]["auto_withdrawal"].get("threshold_rub", DEFAULT_THRESHOLD_RUB)} ₽ доступно к выводу.
 
         <b>💳 Реквизиты:</b> {details}
 
@@ -75,6 +77,7 @@ def withdrawal_kb(card: UserBankCard = None, sbp_bank: SBPBankMember = None):
         [InlineKeyboardButton(text=f"💸 Создать вывод", callback_data="confirm_withdrawal")],
         [InlineKeyboardButton(text=f"💡 Включено: {enabled}", callback_data="switch_auto_withdrawal_enabled")],
         [InlineKeyboardButton(text=f"⏰ Интервал: {interval} сек.", callback_data="enter_auto_withdrawal_interval")],
+        [InlineKeyboardButton(text="💰 Изменить порог", callback_data="enter_auto_withdrawal_threshold")],
         [InlineKeyboardButton(text=f"💳 Реквизиты: {details}", callback_data=calls.BankCardsPagination(page=0).pack())],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data=calls.MenuNavigation(to="default").pack())]
     ]

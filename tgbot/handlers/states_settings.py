@@ -7,6 +7,7 @@ from aiogram import types, Router, Bot, F
 from aiogram.fsm.context import FSMContext
 
 from settings import Settings as sett
+from core.withdrawal_threshold import parse_threshold_rub
 from core.configs import (
     MAX_IMPORT_SIZE,
     SUPPORTED_EXTENSIONS,
@@ -303,6 +304,35 @@ async def handler_waiting_for_notifications_chat_id(message: types.Message, stat
             text=templ.notifications_float_text(e), 
             reply_markup=templ.back_kb(calls.MenuNavigation(to="notifications").pack())
         )
+
+
+@router.message(states.SettingsStates.waiting_for_auto_withdrawal_threshold, F.text)
+async def handler_waiting_for_auto_withdrawal_threshold(message: types.Message, state: FSMContext):
+    config = sett.get("config")
+    if (message.chat.type != "private" or message.from_user is None
+            or message.from_user.id not in config["telegram"]["bot"]["signed_users"]):
+        await state.set_state(None)
+        return
+    withdrawal = config["playerok"]["auto_withdrawal"]
+    if withdrawal["enabled"]:
+        await state.set_state(None)
+        result = "Сначала выключи автовывод."
+    else:
+        try:
+            threshold = parse_threshold_rub(message.text)
+        except ValueError as exc:
+            result = str(exc)
+        else:
+            withdrawal["threshold_rub"] = threshold
+            sett.set("config", config)
+            await state.set_state(None)
+            result = f"✅ Новый порог: <b>{threshold} ₽</b>. Автовывод не включён."
+    await throw_float_message(
+        state=state,
+        message=message,
+        text=templ.withdrawal_float_text(result),
+        reply_markup=templ.back_kb(calls.MenuNavigation(to="withdrawal").pack()),
+    )
 
 
 @router.message(states.SettingsStates.waiting_for_auto_withdrawal_interval, F.text)
