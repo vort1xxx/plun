@@ -2,12 +2,13 @@
 import re
 from decimal import Decimal
 
-DEFAULT_THRESHOLD_RUB = 500
+MIN_THRESHOLD_RUB = 500
+DEFAULT_THRESHOLD_RUB = 1000
 MAX_THRESHOLD_RUB = 999_999_999
 
 
 def validate_threshold_rub(value):
-    if type(value) is not int or not DEFAULT_THRESHOLD_RUB <= value <= MAX_THRESHOLD_RUB:
+    if type(value) is not int or not MIN_THRESHOLD_RUB <= value <= MAX_THRESHOLD_RUB:
         raise ValueError("Введи целое число от 500 до 999 999 999 ₽.")
     return value
 
