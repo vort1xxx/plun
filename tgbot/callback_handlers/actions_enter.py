@@ -3,6 +3,7 @@ from aiogram.types import CallbackQuery
 from aiogram.fsm.context import FSMContext
 
 from settings import Settings as sett
+from core.withdrawal_threshold import DEFAULT_THRESHOLD_RUB
 from utils import escape_html, binding_links
 
 from .. import templates as templ
@@ -712,6 +713,29 @@ async def callback_enter_data_replacement_values_add(callback: CallbackQuery, st
             text=templ.new_data_replacement_values_float_text(e),
             reply_markup=templ.back_kb(calls.DataReplacementsPagination(page=last_page).pack())
         )
+
+
+@router.callback_query(F.data == "enter_auto_withdrawal_threshold")
+async def callback_enter_auto_withdrawal_threshold(callback: CallbackQuery, state: FSMContext):
+    config = sett.get("config")
+    if (callback.message is None or callback.message.chat.type != "private"
+            or callback.from_user.id not in config["telegram"]["bot"]["signed_users"]):
+        return await callback.answer("Недоступно", show_alert=True)
+    withdrawal = config["playerok"]["auto_withdrawal"]
+    if withdrawal["enabled"]:
+        return await callback.answer("Сначала выключи автовывод.", show_alert=True)
+    threshold = withdrawal.get("threshold_rub", DEFAULT_THRESHOLD_RUB)
+    await state.set_state(states.SettingsStates.waiting_for_auto_withdrawal_threshold)
+    await throw_float_message(
+        state=state,
+        message=callback.message,
+        text=templ.withdrawal_float_text(
+            f"💰 Введи порог в целых рублях (от 500). Текущий: <b>{threshold} ₽</b>.\n"
+            "Автовывод сработает только при доступном остатке строго выше порога."
+        ),
+        reply_markup=templ.back_kb(calls.MenuNavigation(to="withdrawal").pack()),
+        callback=callback,
+    )
 
 
 @router.callback_query(F.data == "enter_auto_withdrawal_interval")
