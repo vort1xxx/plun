@@ -10,6 +10,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -279,6 +280,8 @@ def rollback(root, state, transaction):
     backup = Path(transaction["backup"])
     for name in transaction["files"]:
         target = target_path(root, name)
+        for compiled in bytecode_files(root, name):
+            compiled.unlink()
         if name in transaction["missing"]:
             target.unlink(missing_ok=True)
         else:
@@ -298,12 +301,15 @@ def rollback(root, state, transaction):
 
 
 def update(root, automatic=False):
+    from core import module_updates
+    api = sys.modules[__name__]
     state = root / ".deploy"
     with deployment_lock(state):
         interrupted = read_json(state / "transaction.json")
         if interrupted:
             print("Восстанавливаю прерванное обновление…", flush=True)
             rollback(root, state, interrupted)
+        module_updates.recover_all(root, api)
         config = read_json(state / "config.json")
         if not config:
             raise ValueError("Сначала настройте репозиторий: pluniversal update-setup --repo https://github.com/OWNER/REPO.git")
@@ -317,16 +323,21 @@ def update(root, automatic=False):
             stage.mkdir()
             commit, files = fetch_source(config, state, stage)
             retired = {name for name in retired_files(stage, files)
-                       if target_path(root, name).exists() or bytecode_files(root, name)}
+                       if not module_updates.external_path(root, name)
+                       and (target_path(root, name).exists() or bytecode_files(root, name))}
+            files = [name for name in files if not module_updates.external_path(root, name)]
             # The first run may still use the old deploy.py. Finish its cleanup
             # on the next timer tick even if this commit is already installed.
             if previous.get("commit") == commit and not retired:
                 print(f"Уже установлена версия {commit[:12]}.")
+                module_updates.update_all(root, api, automatic, previous)
                 return
             if automatic and read_json(state / "failed.json", {}).get("commit") == commit:
                 print(f"Версия {commit[:12]} ранее завершилась ошибкой; ожидаю следующий commit.")
+                module_updates.update_all(root, api, automatic, previous)
                 return
-            managed = sorted(set(files) | retired | {name for name in previous.get("files", []) if not protected(name)})
+            managed = sorted(set(files) | retired | {name for name in previous.get("files", []) if not protected(name)
+                          and not module_updates.external_path(root, name)})
             for name in managed:
                 target_path(root, name)
             candidate = Path(temporary) / "venv"
