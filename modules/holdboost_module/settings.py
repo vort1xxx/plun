@@ -18,6 +18,7 @@ CONFIG = SettingsFile(
         "playerok": {
             "item_keyword": "BOOST",
             "auto_complete_deal": True,
+            "auto_refund_low_stock": True,
             "log_states": True
         },
         "boost_mappings": []
@@ -54,6 +55,13 @@ MESSAGES = SettingsFile(
             "enabled": True,
             "text": [
                 "✅ Готово! Выдано {done}/{amount} бустов"
+            ]
+        },
+        "customer_refund_stock": {
+            "enabled": True,
+            "text": [
+                "⚠️ На данный момент нужного количества бустов нет в наличии.",
+                "Возврат по вашей сделке оформлен. Приношу извинения!"
             ]
         },
         "customer_error": {
