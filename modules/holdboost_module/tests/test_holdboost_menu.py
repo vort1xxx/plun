@@ -113,7 +113,7 @@ class HoldBoostMenuTests(unittest.IsolatedAsyncioTestCase):
         ])
         settings = await self.click("holdboost:settings")
         self.assertEqual(self.actions(settings), [
-            "holdboost:msgs", "holdboost:autodone", "holdboost:api_key",
+            "holdboost:msgs", "holdboost:autodone", "holdboost:autorefund", "holdboost:api_key",
             "holdboost:guardpage:0", "holdboost:service", "holdboost:menu",
         ])
         self.assertNotIn("preset", home.text.lower() + settings.text.lower())
@@ -243,3 +243,12 @@ class HoldBoostMenuTests(unittest.IsolatedAsyncioTestCase):
         await submit(payload)
         self.assertEqual(self.data["config"], snapshot)
         self.assertIn("guard_bump", self.session.calls[-1].text)
+
+    async def test_auto_refund_toggle_is_admin_only(self):
+        self.data["config"]["playerok"]["auto_refund_low_stock"] = True
+        await self.click("holdboost:autorefund", user=2)
+        self.assertIs(self.data["config"]["playerok"]["auto_refund_low_stock"], True)
+        await self.click("holdboost:autorefund")
+        self.assertIs(self.data["config"]["playerok"]["auto_refund_low_stock"], False)
+        await self.click("holdboost:autorefund")
+        self.assertIs(self.data["config"]["playerok"]["auto_refund_low_stock"], True)
