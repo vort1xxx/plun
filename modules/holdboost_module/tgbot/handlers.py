@@ -33,6 +33,7 @@ MESSAGE_KEYS = {
     "ask_invite": "Запрос ссылки (запасной путь)",
     "bad_invite": "Не похоже на Discord-ссылку",
     "done": "Бусты выданы",
+    "customer_refund_stock": "Покупателю про возврат при нехватке",
     "customer_error": "Покупателю про ошибку",
     "telegram_error": "Уведомление продавцу об ошибке",
 }
@@ -72,6 +73,10 @@ def _settings_keyboard(config):
         [InlineKeyboardButton(
             text=f"✅ Авто-выполнение сделки: {'вкл' if auto_done else 'выкл'}",
             callback_data="holdboost:autodone",
+        )],
+        [InlineKeyboardButton(
+            text=f"↩️ Автовозврат при нехватке: {'вкл' if config.get('playerok', {}).get('auto_refund_low_stock') is True else 'выкл'}",
+            callback_data="holdboost:autorefund",
         )],
         [InlineKeyboardButton(text="🔑 API-ключ", callback_data="holdboost:api_key")],
         [InlineKeyboardButton(text="⬆️ Лоты для автоподнятия", callback_data="holdboost:guardpage:0")],
@@ -478,6 +483,18 @@ async def toggle_autodone(callback: types.CallbackQuery):
     await _show_settings(callback.message)
 
 
+@router.callback_query(F.data == "holdboost:autorefund")
+async def toggle_autorefund(callback: types.CallbackQuery):
+    if not _authorized(callback.from_user.id):
+        return await callback.answer("Сначала авторизуйтесь в боте.", show_alert=True)
+    config = _config()
+    playerok = config.setdefault("playerok", {})
+    playerok["auto_refund_low_stock"] = playerok.get("auto_refund_low_stock") is not True
+    _save(config)
+    await callback.answer("Автовозврат при нехватке: " + ("вкл" if playerok["auto_refund_low_stock"] else "выкл"), show_alert=True)
+    await _show_settings(callback.message)
+
+
 @router.callback_query(F.data == "holdboost:msgs")
 async def messages_editor(callback: types.CallbackQuery, state: FSMContext):
     if not _authorized(callback.from_user.id):
@@ -729,6 +746,7 @@ async def import_config_file(message: types.Message, state: FSMContext):
         merged = dict(current)
         merged["holdboost"] = {**current.get("holdboost", {}), **holdboost}
         merged["playerok"] = {**current.get("playerok", {}), **playerok}
+        merged["playerok"]["auto_refund_low_stock"] = current.get("playerok", {}).get("auto_refund_low_stock") is True
         merged["boost_mappings"] = mappings
         imported_schedule = _bump_schedule(imported)
         merged["bump_schedule"] = dict(imported_schedule, enabled=False)
