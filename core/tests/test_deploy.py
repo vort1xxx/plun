@@ -232,6 +232,20 @@ class DeploymentTests(unittest.TestCase):
         self.assertFalse((self.root/"modules/holdboost_module").exists())
         self.assertEqual((self.root/"modules/twofa_module/__init__.py").read_text(), "new independent version")
 
+    def test_core_only_release_preserves_installed_external_modules(self):
+        for name in ("holdboost_module", "twofa_module", "boost_price_feed"):
+            self.write(f"modules/{name}/__init__.py", f"# installed {name}\n")
+            self.write(f"modules/{name}/module_settings/config.json", "private")
+            self.write(f"modules/{name}/module_data/history.json", "history")
+        deploy.write_json(self.state / "current.json", dict(commit="old",
+            files=["bot.py","modules/holdboost_module/__init__.py","modules/twofa_module/__init__.py"]))
+        deploy.update(self.root, automatic=True)
+        for name in ("holdboost_module", "twofa_module", "boost_price_feed"):
+            self.assertEqual((self.root/f"modules/{name}/__init__.py").read_text(), f"# installed {name}\n")
+            self.assertEqual((self.root/f"modules/{name}/module_settings/config.json").read_text(), "private")
+            self.assertEqual((self.root/f"modules/{name}/module_data/history.json").read_text(), "history")
+
+
     def test_same_core_commit_checks_modules(self):
         deploy.update(self.root, automatic=True)
         self.commands.reset_mock()
