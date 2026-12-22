@@ -3,6 +3,7 @@ import json
 import re
 import time
 import traceback
+from decimal import Decimal, InvalidOperation
 from logging import getLogger
 from threading import Event as ThreadingEvent, RLock, Thread
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 import requests
 from colorama import Fore
 
-from playerokapi.enums import ItemDealStatuses
+from playerokapi.enums import ItemDealDirections, ItemDealStatuses
 from playerokapi.listener.events import DealRolledBackEvent, NewDealEvent, NewMessageEvent
 from settings import Settings as global_sett
 from tgbot.telegrambot import get_telegram_bot, get_telegram_bot_loop
@@ -178,6 +179,13 @@ def extract_invite_from_deal(item_deal) -> str | None:
     return None
 
 
+class HoldBoostHTTPError(RuntimeError):
+    def __init__(self, status_code: int, payload: Any):
+        self.status_code = status_code
+        self.payload = payload
+        super().__init__(f"HoldBoost HTTP {status_code}: {json.dumps(payload, ensure_ascii=False)}")
+
+
 def holdboost_request(method: str, path: str, **kwargs) -> dict:
     api_key = config["holdboost"]["api_key"]
     if not api_key:
@@ -219,9 +227,108 @@ def holdboost_request(method: str, path: str, **kwargs) -> dict:
         result.get("success") if isinstance(result, dict) else None,
         sorted(result.keys()) if isinstance(result, dict) else [],
     )
-    if response.status_code >= 400:
-        raise RuntimeError(f"HoldBoost HTTP {response.status_code}: {json.dumps(result, ensure_ascii=False)}")
+    if not 200 <= response.status_code < 300:
+        raise HoldBoostHTTPError(response.status_code, result)
     return result
+
+
+def refund_stock_enabled() -> bool:
+    # Consult persisted settings immediately, not the five-second cached snapshot.
+    current = sett.get("config")
+    return isinstance(current, dict) and current.get("playerok", {}).get("auto_refund_low_stock") is True
+
+
+def available_boosts(months: int) -> int | None:
+    """Only a successful, well-formed count for the purchased term proves shortage."""
+    try:
+        payload = holdboost_request("GET", "/v1/external/stock", allow_redirects=False)
+        for _ in range(3):
+            if (not isinstance(payload, dict) or payload.get("success") is False
+                    or payload.get("ok") is False or payload.get("error") or payload.get("errors")):
+                return None
+            envelope = next((name for name in ("data", "result") if name in payload), None)
+            if envelope is None:
+                raw = payload.get(f"month{months}")
+                if type(raw) not in (int, float, str):
+                    return None
+                count = Decimal(str(raw))
+                if not count.is_finite() or count < 0 or count != count.to_integral_value():
+                    return None
+                return int(count)
+            payload = payload[envelope]
+    except (RuntimeError, ValueError, TypeError, KeyError, InvalidOperation):
+        logger.warning("%s Не удалось подтвердить наличие бустов; возврат по проверке не выполняется", PREFIX)
+    return None
+
+
+def explicit_stock_rejection(payload: Any) -> bool:
+    """Reject ambiguous API errors, balance errors, and responses referring to an order."""
+    if not isinstance(payload, dict) or payload.get("success") is True:
+        return False
+    if any(payload.get(k) is not None for k in ("id", "order_id", "orderId", "order", "data", "result")):
+        return False
+    fields = [payload.get(k) for k in ("code", "error", "message")]
+    if isinstance(payload.get("error"), dict):
+        fields.extend(payload["error"].get(k) for k in ("code", "message"))
+    codes = {"insufficient stock", "insufficient boosts", "not enough boosts", "not enough stock",
+             "out of stock", "not enough boosts available", "not enough available boosts",
+             "недостаточно бустов", "нехватка бустов", "недостаточно бустов в наличии"}
+    return any(isinstance(v, str) and re.sub(r"[ _-]+", " ", v.strip().casefold()).rstrip(".!") in codes
+               for v in fields)
+
+
+def refund_for_shortage(plbot: "PlayerokBot", deal_id: str, amount: int, months: int, available: int) -> None:
+    """Return only a still-paid seller deal before a supplier order exists."""
+    with deal_lock:
+        current = deals[deal_id]
+        if refunded(deal_id):
+            return
+        if current.get("status") != "PROCESSING" or current.get("holdboost_order_id"):
+            raise RuntimeError("Нельзя вернуть сделку: возможна выдача бустов")
+        if not refund_stock_enabled():
+            raise RuntimeError("Автовозврат при нехватке бустов выключен")
+        actual = fetch_full_deal(plbot, deal_id)
+        if refunded(deal_id, actual):
+            return
+        if (getattr(actual, "id", None) != deal_id
+                or getattr(actual, "direction", None) != ItemDealDirections.OUT
+                or getattr(actual, "status", None) not in (ItemDealStatuses.PAID, ItemDealStatuses.PENDING)
+                or getattr(actual, "has_problem", None) is not False):
+            raise RuntimeError("Playerok не подтвердил оплаченную продажу без спора; проверьте возврат вручную")
+        # Save a terminal attempt marker before the money-moving request. Never
+        # retry it from the fulfillment worker, even if the answer is lost.
+        if not set_deal_state(deal_id, status="REFUNDING_LOW_STOCK", boosts_done=0,
+                              refund_reason="LOW_STOCK", stock_available=available):
+            return
+        saved = data.get("deals")
+        if not isinstance(saved, dict) or saved.get(deal_id, {}).get("status") != "REFUNDING_LOW_STOCK":
+            raise RuntimeError("Не удалось сохранить состояние возврата; возврат не был отправлен")
+        if not refund_stock_enabled() or refunded(deal_id):
+            raise RuntimeError("Автовозврат выключен или сделка уже возвращена")
+        try:
+            updated = plbot.account.update_deal(deal_id, ItemDealStatuses.ROLLED_BACK)
+        except Exception:
+            updated = None
+        if (getattr(updated, "id", None) != deal_id
+                or getattr(updated, "status", None) != ItemDealStatuses.ROLLED_BACK):
+            updated = fetch_full_deal(plbot, deal_id)
+        if (getattr(updated, "id", None) != deal_id
+                or getattr(updated, "status", None) != ItemDealStatuses.ROLLED_BACK):
+            raise RuntimeError("Результат автовозврата не подтверждён Playerok; проверьте вручную, повторно не отправляем")
+        set_deal_state(deal_id, status="ROLLED_BACK", boosts_done=0, refund_reason="LOW_STOCK",
+                       stock_available=available)
+    logger.info("%s Возврат подтверждён: deal=%s, нужно=%s, доступно=%s", PREFIX, deal_id, amount, available)
+    try:
+        text = msg("customer_refund_stock", plbot, item=_item_binding(current), amount=amount, months=months)
+        if text:
+            plbot.send_message(current["chat_id"], text)
+    except Exception:
+        logger.exception("%s Не удалось сообщить покупателю о возврате %s", PREFIX, deal_id)
+    try:
+        notify_telegram(f"↩️ Возврат подтверждён: https://playerok.com/deal/{deal_id}\n"
+                        f"HoldBoost: нужно {amount} на {months} мес., в наличии {available}.")
+    except Exception:
+        logger.exception("%s Не удалось сообщить продавцу о возврате %s", PREFIX, deal_id)
 
 
 def create_holdboost_order(invite: str, amount: int, months: int) -> dict:
@@ -338,13 +445,33 @@ def process_confirmed_deal(plbot: "PlayerokBot", deal_id: str) -> None:
 
         if refunded(deal_id):
             return
-        response = create_holdboost_order(
-            deal_data["invite"],
-            int(deal_data["amount"]),
-            months,
-        )
+        amount = int(deal_data["amount"])
+        if refund_stock_enabled():
+            available = available_boosts(months)
+            if available is not None and available < amount:
+                refund_for_shortage(plbot, deal_id, amount, months, available)
+                return
+        # A buyer refund may have arrived while the stock request was pending.
+        if refunded(deal_id):
+            return
+        try:
+            response = create_holdboost_order(deal_data["invite"], amount, months)
+        except HoldBoostHTTPError as exc:
+            if (exc.status_code in (400, 409, 422) and refund_stock_enabled()
+                    and explicit_stock_rejection(exc.payload)):
+                available = available_boosts(months)
+                if available is not None and available < amount:
+                    refund_for_shortage(plbot, deal_id, amount, months, available)
+                    return
+            raise
 
         if not response.get("success"):
+            if (response.get("success") is False and refund_stock_enabled()
+                    and explicit_stock_rejection(response)):
+                available = available_boosts(months)
+                if available is not None and available < amount:
+                    refund_for_shortage(plbot, deal_id, amount, months, available)
+                    return
             raise RuntimeError(json.dumps(response, ensure_ascii=False))
         order = response["data"]
         order_id = order["id"]
@@ -377,7 +504,8 @@ def process_confirmed_deal(plbot: "PlayerokBot", deal_id: str) -> None:
             return
         error = str(exc)
         logger.exception("%s Ошибка обработки сделки %s в HoldBoost", PREFIX, deal_id)
-        if not set_deal_state(deal_id, status="ERROR", error=error):
+        status = "REFUND_UNCERTAIN" if deals.get(deal_id, {}).get("status") == "REFUNDING_LOW_STOCK" else "ERROR"
+        if not set_deal_state(deal_id, status=status, error=error):
             return
         try:
             plbot.send_message(deals[deal_id]["chat_id"], msg("customer_error", plbot, item=_item_binding(deals.get(deal_id, {}))))
