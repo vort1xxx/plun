@@ -43,6 +43,25 @@ def _module_delete_authorized(callback):
     return str(callback.from_user.id) in {str(user) for user in users}
 
 
+@router.callback_query(F.data.startswith("modupd:"))
+async def callback_module_update(callback: CallbackQuery, state: FSMContext):
+    if not _module_delete_authorized(callback):
+        return await callback.answer("Сначала авторизуйтесь.", show_alert=True)
+    from core.modules import get_module_by_uuid
+    from core import module_updates as updates
+    try:
+        _, action, raw_uuid = callback.data.split(":", 2)
+        module_uuid = UUID(raw_uuid)
+        module = get_module_by_uuid(module_uuid)
+        if module is None:
+            raise ValueError("Модуль не установлен")
+        updates.set_preference(updates.ROOT, module._dir_name, action)
+    except (ValueError, OSError) as exc:
+        return await callback.answer(str(exc)[:180], show_alert=True)
+    await callback.answer("Настройка сохранена" if action in ("on", "off") else "Запрос сохранён; дождитесь проверки")
+    return await callback_module_page(callback, calls.ModulePage(uuid=module_uuid), state)
+
+
 @router.callback_query(F.data.startswith("moddelete:"))
 async def callback_delete_module_prompt(callback: CallbackQuery, state: FSMContext):
     if not _module_delete_authorized(callback):
