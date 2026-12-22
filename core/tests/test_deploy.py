@@ -215,6 +215,31 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual((self.root / "venv/marker").read_text(), "old environment")
         self.assertEqual((self.root / "bot.py").read_text(), "old = True\n")
 
+    def test_core_does_not_restore_deleted_external_module(self):
+        self.source["modules/holdboost_module/__init__.py"] = "old bundled code"
+        # Stager test fake needs nested directories.
+        def fetch(config, state, stage):
+            for name, text in self.source.items():
+                target = stage / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text, encoding="utf-8")
+            return self.commit, sorted(self.source)
+        self.fetch.side_effect = fetch
+        self.write("modules/twofa_module/__init__.py", "new independent version")
+        deploy.write_json(self.state / "current.json", dict(commit="old",
+            files=["bot.py","modules/twofa_module/__init__.py"]))
+        deploy.update(self.root, automatic=True)
+        self.assertFalse((self.root/"modules/holdboost_module").exists())
+        self.assertEqual((self.root/"modules/twofa_module/__init__.py").read_text(), "new independent version")
+
+    def test_same_core_commit_checks_modules(self):
+        deploy.update(self.root, automatic=True)
+        self.commands.reset_mock()
+        with patch("core.module_updates.update_all") as run_modules:
+            deploy.update(self.root, automatic=True)
+        run_modules.assert_called_once()
+        self.commands.assert_not_called()
+
 
 class ArchiveTests(unittest.TestCase):
     def setUp(self):

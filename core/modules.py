@@ -175,6 +175,8 @@ async def enable_module(module_uuid: UUID) -> bool:
         module = get_module_by_uuid(module_uuid)
     
         await _enable_module(module)
+        from core.module_updates import save_enabled
+        save_enabled(_project_root, module._dir_name, True)
         logger.info(f"Модуль {Fore.LIGHTWHITE_EX}{module.meta.name} {Fore.WHITE}включен")
         
         return True
@@ -211,6 +213,8 @@ async def disable_module(module_uuid: UUID) -> bool:
         module = get_module_by_uuid(module_uuid)
     
         await _disable_module(module)
+        from core.module_updates import save_enabled
+        save_enabled(_project_root, module._dir_name, False)
         logger.info(f"Модуль {Fore.LIGHTWHITE_EX}{module.meta.name} {Fore.WHITE}выключен")
         
         return True
@@ -536,12 +540,18 @@ async def connect_modules(modules: list[Module]):
     """
     global loaded_modules
 
+    from core.module_updates import enabled_on_start, record_runtime
+    failed = []
     for module in modules:
+        if not enabled_on_start(_project_root, module._dir_name):
+            continue
         try:
             await _enable_module(module)
         except Exception as e:
+            failed.append(module._dir_name)
             logger.error(f"{Fore.LIGHTRED_EX}Ошибка при подключении модуля {module.meta.name}: {Fore.WHITE}{traceback.format_exc()}")
     
+    record_runtime(_project_root, modules, failed)
     connected_modules = [module for module in loaded_modules if module.enabled]
     names = [f"{Fore.YELLOW}{module.meta.name} {Fore.LIGHTWHITE_EX}{module.meta.version}" for module in connected_modules]
     if names:
