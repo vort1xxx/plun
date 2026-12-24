@@ -161,6 +161,8 @@ def restart(from_tg=False):
     if from_tg:
         args.append("--from_tg")
 
+    from core.vless import stop_runtime
+    stop_runtime()
     release_instance_locks() # иначе новый процесс упрётся в локи, которые держит ещё живой старый
     logger.info("Перезапуск бота...")
     os.execv(python, [python] + args)
