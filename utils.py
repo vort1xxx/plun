@@ -1,3 +1,4 @@
+from core.vless import effective_proxy, start_runtime, enabled as vless_enabled
 import os
 import json
 import glob
@@ -191,7 +192,7 @@ def is_pl_account_working() -> tuple[bool, str]:
             cookies=config["playerok"]["api"]["cookies"],
             user_agent=config["playerok"]["api"]["user_agent"],
             requests_timeout=config["playerok"]["api"]["requests_timeout"],
-            proxy=config["playerok"]["api"]["proxy"] or None
+            proxy=effective_proxy(config, "playerok")
         ).get()
         return True, ""
     except BotCheckDetectedException as e:
@@ -222,7 +223,7 @@ def is_pl_account_banned() -> bool:
             cookies=config["playerok"]["api"]["cookies"],
             user_agent=config["playerok"]["api"]["user_agent"],
             requests_timeout=config["playerok"]["api"]["requests_timeout"],
-            proxy=config["playerok"]["api"]["proxy"] or None
+            proxy=effective_proxy(config, "playerok")
         ).get()
         return acc.profile.is_blocked
     except:
@@ -293,7 +294,7 @@ def is_custom_api_url_working(cust_api_url: str) -> bool:
     try:
         config = sett.get("config")
         token = config["telegram"]["api"]["token"]
-        proxy = config["telegram"]["api"]["proxy"]
+        proxy = effective_proxy(config, "telegram")
 
         if proxy:
             proxies = {
@@ -622,6 +623,7 @@ def rebind_item(old_id: str, new: dict) -> int:
 
 
 def configure_config():
+    start_runtime()
     config = sett.get("config")
 
     needs_setup = (
@@ -687,7 +689,7 @@ def configure_config():
                     f"Убедитесь, что в нём нет русских символов и попробуйте ещё раз."
                 )
         
-        while not config["playerok"]["api"]["proxy"]:
+        while not vless_enabled() and not config["playerok"]["api"]["proxy"]:
             print(
                 f"\n{Fore.LIGHTYELLOW_EX}┌────┤ Введите {Fore.LIGHTBLUE_EX}HTTP прокси {Fore.LIGHTYELLOW_EX}для Playerok ├──────────────────────┐{Fore.WHITE}"
                 f"\n\n  Формат: user:password@ip:port, ip:port:user:password или ip:port"
@@ -772,7 +774,7 @@ def configure_config():
             sett.set("config", config)
             print(f"\n{Fore.YELLOW}Кастомный URL успешно сохранён в конфиг.")
 
-        while not config["telegram"]["api"]["proxy"]:
+        while not vless_enabled() and not config["telegram"]["api"]["proxy"]:
             print(
                 f"\n{Fore.LIGHTYELLOW_EX}┌────┤ Введите {Fore.LIGHTBLUE_EX}HTTP прокси {Fore.LIGHTYELLOW_EX}для Telegram ├──────────────────────┐{Fore.WHITE}"
                 f"\n\n  Формат: user:password@ip:port, ip:port:user:password или ip:port"
@@ -816,12 +818,17 @@ def configure_config():
     
     logger.info("")
     
-    if config["playerok"]["api"]["proxy"] and not is_proxy_working(config["playerok"]["api"]["proxy"]):
+    if vless_enabled():
+        if not is_proxy_working(effective_proxy(config, "playerok")):
+            raise RuntimeError("VLESS: Playerok недоступен. Настройки сохранены; проверьте ссылку через pluniversal vless.")
+    elif config["playerok"]["api"]["proxy"] and not is_proxy_working(config["playerok"]["api"]["proxy"]):
         print(
             f"\n{Fore.LIGHTRED_EX}Похоже, что прокси для Playerok аккаунта не работает. "
             f"Пожалуйста, проверьте его и введите снова."
         )
         
+        if not sys.stdin.isatty():
+            raise RuntimeError("Подключение не подтверждено; настройки сохранены. Проверьте сеть или выполните pluniversal setup.")
         config["playerok"]["api"]["cookies"] = ""
         config["playerok"]["api"]["user_agent"] = ""
         config["playerok"]["api"]["proxy"] = ""
@@ -835,7 +842,11 @@ def configure_config():
     if not is_pl_acc_working:
         reason = reason if reason else "Не удалось подключиться к вашему Playerok аккаунту. Пожалуйста, убедитесь, что у вас указаны верные cookie-данные и введите их снова."
         print(f"\n{Fore.LIGHTRED_EX}{reason}")
+        if vless_enabled():
+            raise RuntimeError("VLESS: Playerok не авторизован. Cookie и настройки сохранены.")
         
+        if not sys.stdin.isatty():
+            raise RuntimeError("Подключение не подтверждено; настройки сохранены. Проверьте сеть или выполните pluniversal setup.")
         config["playerok"]["api"]["cookies"] = ""
         config["playerok"]["api"]["user_agent"] = ""
         config["playerok"]["api"]["proxy"] = ""
@@ -846,11 +857,15 @@ def configure_config():
         logger.info(f"{Fore.LIGHTYELLOW_EX}Playerok аккаунт успешно авторизован.")
 
     if is_pl_account_banned():
+        if vless_enabled():
+            raise RuntimeError("Аккаунт Playerok заблокирован. Настройки сохранены.")
         print(
             f"{Fore.LIGHTRED_EX}\nВаш Playerok аккаунт забанен! "
             f"Увы, я не могу запустить бота на заблокированном аккаунте..."
         )
         
+        if not sys.stdin.isatty():
+            raise RuntimeError("Подключение не подтверждено; настройки сохранены. Проверьте сеть или выполните pluniversal setup.")
         config["playerok"]["api"]["cookies"] = ""
         config["playerok"]["api"]["user_agent"] = ""
         config["playerok"]["api"]["proxy"] = ""
