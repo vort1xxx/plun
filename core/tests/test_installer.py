@@ -69,6 +69,10 @@ class InstallerTests(unittest.TestCase):
         self.assertIn('deploy stub: update --automatic', self.run_bash('bash "$1" update --automatic', self.controller).stdout)
         self.assertIn('deploy stub: setup --repo git@github.com:owner/repo.git',
                       self.run_bash('bash "$1" update-setup --repo git@github.com:owner/repo.git', self.controller).stdout)
+        (self.folder / 'core').mkdir()
+        (self.folder / 'core/vless.py').write_text('import sys\nprint("vless stub:", " ".join(sys.argv[1:]))\n', encoding='utf-8')
+        self.assertIn('vless stub: status', self.run_bash('bash "$1" vless status', self.controller).stdout)
+        self.assertIn('vless stub: off', self.run_bash('bash "$1" vless off', self.controller).stdout)
         result = self.run_bash('bash "$1" start', self.controller, check=False)
         self.assertEqual(result.returncode, 1)
         self.assertIn('pluniversal setup', result.stderr)

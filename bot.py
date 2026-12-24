@@ -108,6 +108,8 @@ if __name__ == "__main__":
         
         set_title(f"Playerok Universal v{VERSION}")
         
+        from core.vless import start_runtime
+        start_runtime()
         configure_config()
         from core.autobump_groups import register as register_bumpgroups
         register_bumpgroups()

@@ -177,6 +177,11 @@ configure_config()
       exit 1
     fi
     ;;
+  vless)
+    shift
+    cd -- "$BOT_DIR"
+    exec "$PYTHON" -m core.vless "$@"
+    ;;
   update)
     shift
     exec "$PYTHON" "$BOT_DIR/deploy.py" update "$@"
@@ -204,6 +209,7 @@ configure_config()
     printf 'pluniversal enable  — включить автозапуск\n'
     printf 'pluniversal disable — выключить автозапуск\n'
     printf 'pluniversal update-setup --repo https://github.com/OWNER/REPO.git — включить автообновление\n'
+    printf 'pluniversal vless — настройка VLESS Reality; status/off — статус/выключение\n'
     printf 'pluniversal update — установить обновление сейчас\n'
     printf 'pluniversal update-status — источник и состояние автообновления\n'
     printf 'pluniversal update-disable — выключить автообновление\n'

@@ -2,6 +2,7 @@ import textwrap
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 from settings import Settings as sett
+from core.vless import active_status, enabled as vless_enabled
 
 from .. import callback_datas as calls
 
@@ -14,9 +15,13 @@ def conn_text():
     tg_custom_api_url = config["telegram"]["api"]["custom_api_url"] or "❌ Не задано"
     requests_timeout = config["playerok"]["api"]["requests_timeout"] or "❌ Не задано"
 
+    if vless_enabled():
+        pl_proxy = tg_proxy = "Через VLESS (старые прокси сохранены)"
     txt = textwrap.dedent(f"""
         <b>🛜 Соединение</b>
+        <blockquote>VLESS на VPS: <code>sudo pluniversal vless</code>; выключить: <code>sudo pluniversal vless off</code>.</blockquote>
 
+        <b>🔐 Режим:</b> {active_status()}
         <b>🌐 Прокси для Playerok:</b> {pl_proxy}
         <b>🌐 Прокси для Telegram:</b> {tg_proxy}
 
@@ -36,6 +41,12 @@ def conn_kb():
     tg_proxy = config["telegram"]["api"]["proxy"] or "❌ Не задано"
     tg_custom_api_url = config["telegram"]["api"]["custom_api_url"] or "❌ Не задано"
     requests_timeout = config["playerok"]["api"]["requests_timeout"] or "❌ Не задано"
+
+    if vless_enabled():
+        rows = [
+            [InlineKeyboardButton(text="⬅️ Назад", callback_data=calls.MenuNavigation(to="default").pack())]
+        ]
+        return InlineKeyboardMarkup(inline_keyboard=rows)
 
     rows = [
         [InlineKeyboardButton(text=f"🌐 Прокси для Playerok: {pl_proxy}", callback_data="enter_pl_proxy")],

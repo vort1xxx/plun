@@ -300,6 +300,20 @@ def rollback(root, state, transaction):
     print(f"Предыдущая версия кода восстановлена. Резервная копия: {backup}", flush=True)
 
 
+def refresh_controller(root):
+    # Only the actual systemd installation, not an arbitrary checkout or tests.
+    if root.resolve() != ROOT or not (root / "run.sh").is_file():
+        return
+    if Path(run("systemctl", "show", SERVICE, "--property=WorkingDirectory", "--value")).resolve() != root.resolve():
+        return
+    controller = Path("/usr/local/bin/pluniversal")
+    if controller.is_symlink():
+        return
+    if controller.exists() and "  vless)" in controller.read_text(encoding="utf-8"):
+        return
+    run("bash", "-c", 'source "$1"; write_controller', "plun-controller", root / "install.sh")
+
+
 def update(root, automatic=False):
     from core import module_updates
     api = sys.modules[__name__]
@@ -329,6 +343,7 @@ def update(root, automatic=False):
             # The first run may still use the old deploy.py. Finish its cleanup
             # on the next timer tick even if this commit is already installed.
             if previous.get("commit") == commit and not retired:
+                refresh_controller(root)
                 print(f"Уже установлена версия {commit[:12]}.")
                 module_updates.update_all(root, api, automatic, previous)
                 return
@@ -365,6 +380,7 @@ def update(root, automatic=False):
             except BaseException:
                 rollback(root, state, transaction)
                 raise
+            refresh_controller(root)
             print(f"Обновление установлено: {commit[:12]}. Резервная копия: {transaction['backup']}", flush=True)
 
 
