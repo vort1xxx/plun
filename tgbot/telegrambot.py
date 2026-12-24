@@ -12,6 +12,7 @@ import logging
 
 from settings import Settings as sett
 from core.modules import get_modules
+from core.vless import effective_proxy
 from core.handlers import call_bot_event
 from utils import normalize_custom_api_url
 
@@ -48,7 +49,7 @@ class TelegramBot:
         
         config = sett.get("config")
         self.token = config["telegram"]["api"]["token"]
-        self.proxy = config["telegram"]["api"]["proxy"]
+        self.proxy = effective_proxy(config, "telegram")
         self.custom_api_url = config["telegram"]["api"]["custom_api_url"]
 
         if self.proxy:
