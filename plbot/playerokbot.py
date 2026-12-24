@@ -32,6 +32,7 @@ from core.handlers import (
     call_bot_event, 
     call_playerok_event
 )
+from core.vless import effective_proxy, enabled as vless_enabled
 from core.withdrawal_threshold import DEFAULT_THRESHOLD_RUB, MIN_THRESHOLD_RUB, can_auto_withdraw
 from settings import DATA, Settings as sett
 from logging import getLogger
@@ -108,7 +109,7 @@ class PlayerokBot:
         self.account = self.playerok_account = Account(
             cookies=self.config["playerok"]["api"]["cookies"],
             user_agent=self.config["playerok"]["api"]["user_agent"],
-            proxy=self.config["playerok"]["api"]["proxy"] or None,
+            proxy=effective_proxy(self.config, "playerok"),
             requests_timeout=self.config["playerok"]["api"]["requests_timeout"]
         ).get()
 
@@ -1447,7 +1448,9 @@ class PlayerokBot:
         logger.info(f"{Fore.YELLOW}───────────────────────────────────────")
         
         proxy = self.config["playerok"]["api"]["proxy"]
-        if proxy:
+        if vless_enabled():
+            logger.info("Подключение Playerok: VLESS Reality (Xray).")
+        elif proxy:
             if "@" in proxy:
                 user, password = proxy.split("@")[0].split(":")
                 ip, port = proxy.split("@")[1].split(":")
